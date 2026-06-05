@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Store persists rooms, participants, and messages on a *sql.DB (pgx stdlib).
@@ -253,6 +254,51 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Messa
 		return nil, "", fmt.Errorf("poll commit: %w", err)
 	}
 	return filterVisible(all, participantID), rm.Status, nil
+}
+
+// ArchiveExpired archives every active room older than ttl (measured from
+// created_at), writes a system notice into each, and returns the count
+// archived. Runs in one transaction.
+func (s *Store) ArchiveExpired(ctx context.Context, ttl time.Duration) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("ttl begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		UPDATE chat_rooms SET status = 'archived'
+		WHERE status = 'active' AND created_at < NOW() - make_interval(secs => $1)
+		RETURNING id`, ttl.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("ttl archive: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("ttl scan: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("ttl rows: %w", err)
+	}
+
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO chat_messages (room_id, kind, body)
+			VALUES ($1, 'system', 'room auto-archived after TTL')`, id); err != nil {
+			return 0, fmt.Errorf("ttl notice: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("ttl commit: %w", err)
+	}
+	return len(ids), nil
 }
 
 // Log returns every message in a room in id order, without advancing any

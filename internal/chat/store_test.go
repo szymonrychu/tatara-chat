@@ -5,6 +5,7 @@ package chat_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -108,6 +109,32 @@ func TestMessagesPollLog(t *testing.T) {
 	require.NoError(t, s.ArchiveRoom(ctx, rm.ID))
 	_, err = s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "late")
 	require.ErrorIs(t, err, chat.ErrRoomArchived)
+}
+
+func TestArchiveExpired(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db)
+
+	old, _ := s.CreateRoom(ctx, "old", "orchestrator")
+	fresh, _ := s.CreateRoom(ctx, "fresh", "orchestrator")
+	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, old.ID)
+	require.NoError(t, err)
+
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	go1, _ := s.GetRoom(ctx, old.ID)
+	require.Equal(t, "archived", go1.Status)
+	go2, _ := s.GetRoom(ctx, fresh.ID)
+	require.Equal(t, "active", go2.Status)
+
+	msgs, _ := s.Log(ctx, old.ID)
+	require.Len(t, msgs, 1)
+	require.Equal(t, "system", msgs[0].Kind)
+	require.Nil(t, msgs[0].AuthorID)
 }
 
 func TestConcurrentPollNoDup(t *testing.T) {

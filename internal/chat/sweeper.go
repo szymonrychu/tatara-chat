@@ -1,0 +1,62 @@
+package chat
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// sweepStore is the persistence surface the sweeper needs.
+type sweepStore interface {
+	ArchiveExpired(ctx context.Context, ttl time.Duration) (int, error)
+}
+
+// Sweeper periodically archives rooms older than ttl.
+type Sweeper struct {
+	store    sweepStore
+	ttl      time.Duration
+	interval time.Duration
+	log      *slog.Logger
+	metrics  *Metrics
+	wg       sync.WaitGroup
+}
+
+// NewSweeper creates a Sweeper. A nil logger falls back to slog.Default.
+func NewSweeper(s sweepStore, ttl, interval time.Duration, log *slog.Logger, m *Metrics) *Sweeper {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Sweeper{store: s, ttl: ttl, interval: interval, log: log, metrics: m}
+}
+
+// Start runs the sweep loop until ctx is cancelled.
+func (s *Sweeper) Start(ctx context.Context) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		t := time.NewTicker(s.interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				n, err := s.store.ArchiveExpired(ctx, s.ttl)
+				if err != nil {
+					s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
+					continue
+				}
+				if n > 0 {
+					s.log.InfoContext(ctx, "chat: ttl sweep", "archived", n)
+					if s.metrics != nil {
+						s.metrics.Rooms.WithLabelValues("ttl_archived").Add(float64(n))
+					}
+				}
+			}
+		}
+	}()
+}
+
+// Wait blocks until the sweep loop has exited.
+func (s *Sweeper) Wait() { s.wg.Wait() }

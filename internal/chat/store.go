@@ -43,7 +43,7 @@ func (s *Store) ListRooms(ctx context.Context, status string) ([]Room, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list rooms: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Room
 	for rows.Next() {
 		var rm Room
@@ -145,7 +145,7 @@ func (s *Store) ListParticipants(ctx context.Context, roomID string) ([]Particip
 	if err != nil {
 		return nil, fmt.Errorf("list participants: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Participant
 	for rows.Next() {
 		var p Participant
@@ -227,7 +227,7 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Messa
 	if err != nil {
 		return nil, "", fmt.Errorf("poll messages: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var all []Message
 	for rows.Next() {
 		var m Message
@@ -280,12 +280,12 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl time.Duration) (int, err
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, fmt.Errorf("ttl scan: %w", err)
 		}
 		ids = append(ids, id)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("ttl rows: %w", err)
 	}
@@ -316,7 +316,7 @@ func (s *Store) Log(ctx context.Context, roomID string) ([]Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("log messages: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Message
 	for rows.Next() {
 		var m Message

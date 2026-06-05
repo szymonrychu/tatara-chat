@@ -5,6 +5,15 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-05 - **AddMessage room-status check is non-transactional (benign TOCTOU).**
+  AddMessage reads room status via GetRoom then inserts; a concurrent archive
+  between the two can let one straggler message into a just-archived room. Window
+  is tiny and harmless (the recipient still sees it; further sends are rejected).
+  Not worth a serializable tx. Documented per rule 4.
+- 2026-06-05 - **chat_messages.target_id uses ON DELETE SET NULL (latent).** If a
+  target participant were ever HARD-deleted, its DMs would silently become global
+  (target NULL = visible to all). Participants are only soft-deleted (left_at)
+  today, so this cannot fire; revisit only if hard-delete is introduced.
 - 2026-06-05 - **Task 6 shipped.** AddParticipant/GetParticipant/RemoveParticipant/ListParticipants in store.go; ListParticipants returns all (including left), GetParticipant active-only - intentional asymmetry per spec; last_seen_id bootstrapped to room max message id at join time.
 - 2026-06-05 - **Task 5 shipped.** Store struct + NewStore + rooms CRUD (CreateRoom, GetRoom, ListRooms, ArchiveRoom) in internal/chat/store.go; TestRoomLifecycle integration test green.
 - 2026-06-05 - **Phase 8 init.** Service mirrors tatara-memory conventions

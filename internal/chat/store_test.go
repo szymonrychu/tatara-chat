@@ -159,3 +159,43 @@ func TestConcurrentPollNoDup(t *testing.T) {
 	total := (<-ch).n + (<-ch).n
 	require.Equal(t, 20, total)
 }
+
+func TestAddMessageRejectsForeignTarget(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db)
+	r1, _ := s.CreateRoom(ctx, "r1", "orchestrator")
+	r2, _ := s.CreateRoom(ctx, "r2", "orchestrator")
+	a, _ := s.AddParticipant(ctx, r1.ID, "a", "implementer")
+	foreign, _ := s.AddParticipant(ctx, r2.ID, "b", "implementer") // participant in another room
+	_, err := s.AddMessage(ctx, r1.ID, a.ID, &foreign.ID, "message", "cross-room dm")
+	require.ErrorIs(t, err, chat.ErrNotFound)
+
+	// sanity: a same-room target is still accepted
+	same, _ := s.AddParticipant(ctx, r1.ID, "c", "reviewer")
+	_, err = s.AddMessage(ctx, r1.ID, a.ID, &same.ID, "message", "ok dm")
+	require.NoError(t, err)
+}
+
+func TestPollDeliversSystemNotice(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db)
+	rm, _ := s.CreateRoom(ctx, "old", "orchestrator")
+	p, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
+	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, rm.ID)
+	require.NoError(t, err)
+
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	msgs, status, err := s.Poll(ctx, rm.ID, p.ID)
+	require.NoError(t, err)
+	require.Equal(t, "archived", status)
+	require.Len(t, msgs, 1)
+	require.Equal(t, "system", msgs[0].Kind)
+	require.Nil(t, msgs[0].AuthorID)
+}

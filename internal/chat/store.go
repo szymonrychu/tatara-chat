@@ -174,6 +174,9 @@ func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target 
 		SELECT $1, p.id, p.name, $3, $4, $5
 		FROM chat_participants p
 		WHERE p.id = $2 AND p.room_id = $1 AND p.left_at IS NULL
+		  AND ($3::uuid IS NULL OR EXISTS (
+		    SELECT 1 FROM chat_participants t
+		    WHERE t.id = $3 AND t.room_id = $1 AND t.left_at IS NULL))
 		RETURNING id, room_id, author_id, author_name, target_id, kind, body, created_at`,
 		roomID, authorID, target, kind, body).Scan(
 		&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt)

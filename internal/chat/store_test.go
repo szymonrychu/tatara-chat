@@ -69,3 +69,66 @@ func TestParticipantLifecycle(t *testing.T) {
 	_, err = s.AddParticipant(ctx, "00000000-0000-0000-0000-000000000000", "x", "implementer")
 	require.ErrorIs(t, err, chat.ErrNotFound)
 }
+
+func TestMessagesPollLog(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db)
+
+	rm, _ := s.CreateRoom(ctx, "stream-z", "orchestrator")
+	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
+	b, _ := s.AddParticipant(ctx, rm.ID, "b", "reviewer")
+
+	_, err := s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "global hi")
+	require.NoError(t, err)
+	_, err = s.AddMessage(ctx, rm.ID, a.ID, &b.ID, "message", "dm to b")
+	require.NoError(t, err)
+
+	msgs, status, err := s.Poll(ctx, rm.ID, b.ID)
+	require.NoError(t, err)
+	require.Equal(t, "active", status)
+	require.Len(t, msgs, 2)
+
+	msgs, _, err = s.Poll(ctx, rm.ID, b.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 0)
+
+	msgs, _, err = s.Poll(ctx, rm.ID, a.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+
+	all, err := s.Log(ctx, rm.ID)
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+
+	_, err = s.AddMessage(ctx, rm.ID, "00000000-0000-0000-0000-000000000000", nil, "message", "x")
+	require.ErrorIs(t, err, chat.ErrNotFound)
+
+	require.NoError(t, s.ArchiveRoom(ctx, rm.ID))
+	_, err = s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "late")
+	require.ErrorIs(t, err, chat.ErrRoomArchived)
+}
+
+func TestConcurrentPollNoDup(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db)
+	rm, _ := s.CreateRoom(ctx, "race", "orchestrator")
+	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
+	for i := 0; i < 20; i++ {
+		_, _ = s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "m")
+	}
+	type res struct{ n int }
+	ch := make(chan res, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			msgs, _, err := s.Poll(ctx, rm.ID, a.ID)
+			require.NoError(t, err)
+			ch <- res{len(msgs)}
+		}()
+	}
+	total := (<-ch).n + (<-ch).n
+	require.Equal(t, 20, total)
+}

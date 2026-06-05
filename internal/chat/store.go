@@ -155,3 +155,126 @@ func (s *Store) ListParticipants(ctx context.Context, roomID string) ([]Particip
 	}
 	return out, rows.Err()
 }
+
+// AddMessage appends a message to a room. The author must be an active
+// participant of the room; the author's display name is denormalized onto the
+// row. Archived rooms are rejected.
+func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target *string, kind, body string) (Message, error) {
+	rm, err := s.GetRoom(ctx, roomID)
+	if err != nil {
+		return Message{}, err
+	}
+	if rm.Status == "archived" {
+		return Message{}, ErrRoomArchived
+	}
+	var m Message
+	err = s.db.QueryRowContext(ctx, `
+		INSERT INTO chat_messages (room_id, author_id, author_name, target_id, kind, body)
+		SELECT $1, p.id, p.name, $3, $4, $5
+		FROM chat_participants p
+		WHERE p.id = $2 AND p.room_id = $1 AND p.left_at IS NULL
+		RETURNING id, room_id, author_id, author_name, target_id, kind, body, created_at`,
+		roomID, authorID, target, kind, body).Scan(
+		&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, ErrNotFound // author not an active participant
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("add message: %w", err)
+	}
+	return m, nil
+}
+
+// Poll returns the messages visible to the participant with id greater than
+// the participant's read cursor, advances the cursor to the max fetched id,
+// and returns the room status. A FOR UPDATE row lock on the participant row
+// serializes concurrent polls, preventing cursor overwrites and duplicate
+// delivery. The cursor advances past global messages the participant filtered
+// out so they are not re-scanned.
+func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Message, string, error) {
+	rm, err := s.GetRoom(ctx, roomID)
+	if err != nil {
+		return nil, "", err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("poll begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cursor int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT last_seen_id FROM chat_participants
+		WHERE id = $1 AND room_id = $2 AND left_at IS NULL
+		FOR UPDATE`,
+		participantID, roomID).Scan(&cursor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("poll cursor: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, room_id, author_id, author_name, target_id, kind, body, created_at
+		FROM chat_messages WHERE room_id = $1 AND id > $2 ORDER BY id`,
+		roomID, cursor)
+	if err != nil {
+		return nil, "", fmt.Errorf("poll messages: %w", err)
+	}
+	defer rows.Close()
+	var all []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt); err != nil {
+			return nil, "", fmt.Errorf("scan message: %w", err)
+		}
+		all = append(all, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("poll rows: %w", err)
+	}
+
+	newCursor := cursor
+	if n := len(all); n > 0 {
+		newCursor = all[n-1].ID
+	}
+	if newCursor != cursor {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_participants SET last_seen_id = $3
+			WHERE id = $1 AND room_id = $2`,
+			participantID, roomID, newCursor); err != nil {
+			return nil, "", fmt.Errorf("advance cursor: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, "", fmt.Errorf("poll commit: %w", err)
+	}
+	return filterVisible(all, participantID), rm.Status, nil
+}
+
+// Log returns every message in a room in id order, without advancing any
+// cursor. Used for review.
+func (s *Store) Log(ctx context.Context, roomID string) ([]Message, error) {
+	if _, err := s.GetRoom(ctx, roomID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, room_id, author_id, author_name, target_id, kind, body, created_at
+		FROM chat_messages WHERE room_id = $1 ORDER BY id`, roomID)
+	if err != nil {
+		return nil, fmt.Errorf("log messages: %w", err)
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan message: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

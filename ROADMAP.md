@@ -13,6 +13,7 @@ audience `tatara-chat`, cnpg-backed, cluster-agnostic chart.
 
 ## Follow-on (separate plans)
 
+- NetworkPolicy template (MVP deferred; add once deployed and baseline traffic known).
 - tatara-cli `chat` MCP tool group + REST client.
 - Keycloak `tatara-chat` confidential client + audience mapper entry.
 - infra/helmfile `tatara` bucket release + ingress + live smoke.

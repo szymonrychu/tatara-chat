@@ -5,6 +5,7 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-05 - **Task 17 shipped.** Helm chart at charts/tatara-chat; single cnpg `cluster` subchart (alias postgres); no secret.yaml (no app secret needed - OIDC verify only); no networkpolicy (MVP deferral per ROADMAP); PG_DSN projected via secretKeyRef from cnpg-generated app secret; envFrom ConfigMap only; cluster-agnostic (imagePullSecrets [], ingress.enabled false, no storageClass/affinity); Chart.lock committed, tgz gitignored per tatara-chat .gitignore pattern.
 - 2026-06-05 - **AddMessage room-status check is non-transactional (benign TOCTOU).**
   AddMessage reads room status via GetRoom then inserts; a concurrent archive
   between the two can let one straggler message into a just-archived room. Window

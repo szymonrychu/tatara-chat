@@ -178,6 +178,21 @@ func TestAddMessageRejectsForeignTarget(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCountActiveRooms(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db)
+
+	_, _ = s.CreateRoom(ctx, "a", "orchestrator")
+	r2, _ := s.CreateRoom(ctx, "b", "orchestrator")
+	require.NoError(t, s.ArchiveRoom(ctx, r2.ID))
+
+	n, err := s.CountActiveRooms(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+}
+
 func TestPollDeliversSystemNotice(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)

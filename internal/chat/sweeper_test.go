@@ -19,6 +19,8 @@ func (f *fakeSweepStore) ArchiveExpired(_ context.Context, _ time.Duration) (int
 	return 1, nil
 }
 
+func (f *fakeSweepStore) CountActiveRooms(_ context.Context) (int, error) { return 3, nil }
+
 func TestSweeperTicks(t *testing.T) {
 	f := &fakeSweepStore{}
 	sw := chat.NewSweeper(f, 24*time.Hour, 20*time.Millisecond, nil, chat.NewMetrics(prometheus.NewRegistry()))

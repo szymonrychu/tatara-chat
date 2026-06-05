@@ -10,6 +10,7 @@ import (
 // sweepStore is the persistence surface the sweeper needs.
 type sweepStore interface {
 	ArchiveExpired(ctx context.Context, ttl time.Duration) (int, error)
+	CountActiveRooms(ctx context.Context) (int, error)
 }
 
 // Sweeper periodically archives rooms older than ttl.
@@ -51,6 +52,13 @@ func (s *Sweeper) Start(ctx context.Context) {
 					s.log.InfoContext(ctx, "chat: ttl sweep", "archived", n)
 					if s.metrics != nil {
 						s.metrics.Rooms.WithLabelValues("ttl_archived").Add(float64(n))
+					}
+				}
+				if s.metrics != nil {
+					if active, err := s.store.CountActiveRooms(ctx); err == nil {
+						s.metrics.ActiveRooms.Set(float64(active))
+					} else {
+						s.log.WarnContext(ctx, "chat: active-room sample failed", "error", err)
 					}
 				}
 			}

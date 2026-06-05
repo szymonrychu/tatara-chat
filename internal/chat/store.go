@@ -304,6 +304,15 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl time.Duration) (int, err
 	return len(ids), nil
 }
 
+// CountActiveRooms returns the number of rooms currently in the active state.
+func (s *Store) CountActiveRooms(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_rooms WHERE status = 'active'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count active rooms: %w", err)
+	}
+	return n, nil
+}
+
 // Log returns every message in a room in id order, without advancing any
 // cursor. Used for review.
 func (s *Store) Log(ctx context.Context, roomID string) ([]Message, error) {

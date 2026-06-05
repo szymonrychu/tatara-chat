@@ -1,0 +1,198 @@
+package chat_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+
+	"github.com/szymonrychu/tatara-chat/internal/chat"
+)
+
+// fakeStore is an in-memory chatStore for handler tests. Ids are UUIDs so the
+// handler's UUID validation accepts them.
+type fakeStore struct {
+	rooms map[string]chat.Room
+	parts map[string]chat.Participant
+}
+
+func newFake() *fakeStore {
+	return &fakeStore{rooms: map[string]chat.Room{}, parts: map[string]chat.Participant{}}
+}
+
+func (f *fakeStore) CreateRoom(_ context.Context, name, by string) (chat.Room, error) {
+	id := uuid.NewString()
+	rm := chat.Room{ID: id, Name: name, CreatedBy: by, Status: "active", CreatedAt: time.Now()}
+	f.rooms[id] = rm
+	return rm, nil
+}
+func (f *fakeStore) ListRooms(_ context.Context, status string) ([]chat.Room, error) {
+	var out []chat.Room
+	for _, r := range f.rooms {
+		if status == "" || r.Status == status {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (f *fakeStore) GetRoom(_ context.Context, id string) (chat.Room, error) {
+	r, ok := f.rooms[id]
+	if !ok {
+		return chat.Room{}, chat.ErrNotFound
+	}
+	return r, nil
+}
+func (f *fakeStore) ArchiveRoom(_ context.Context, id string) error {
+	r, ok := f.rooms[id]
+	if !ok {
+		return chat.ErrNotFound
+	}
+	r.Status = "archived"
+	f.rooms[id] = r
+	return nil
+}
+func (f *fakeStore) AddParticipant(_ context.Context, roomID, name, role string) (chat.Participant, error) {
+	if _, ok := f.rooms[roomID]; !ok {
+		return chat.Participant{}, chat.ErrNotFound
+	}
+	p := chat.Participant{ID: uuid.NewString(), RoomID: roomID, Name: name, Role: role, JoinedAt: time.Now()}
+	f.parts[p.ID] = p
+	return p, nil
+}
+func (f *fakeStore) RemoveParticipant(_ context.Context, roomID, id string) error {
+	p, ok := f.parts[id]
+	if !ok || p.RoomID != roomID {
+		return chat.ErrNotFound
+	}
+	delete(f.parts, id)
+	return nil
+}
+func (f *fakeStore) ListParticipants(_ context.Context, roomID string) ([]chat.Participant, error) {
+	var out []chat.Participant
+	for _, p := range f.parts {
+		if p.RoomID == roomID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (f *fakeStore) AddMessage(_ context.Context, roomID, authorID string, target *string, kind, body string) (chat.Message, error) {
+	r, ok := f.rooms[roomID]
+	if !ok {
+		return chat.Message{}, chat.ErrNotFound
+	}
+	if r.Status == "archived" {
+		return chat.Message{}, chat.ErrRoomArchived
+	}
+	p, ok := f.parts[authorID]
+	if !ok || p.RoomID != roomID {
+		return chat.Message{}, chat.ErrNotFound
+	}
+	aid := authorID
+	return chat.Message{ID: 1, RoomID: roomID, AuthorID: &aid, AuthorName: p.Name, TargetID: target, Kind: kind, Body: body, CreatedAt: time.Now()}, nil
+}
+func (f *fakeStore) Poll(_ context.Context, roomID, id string) ([]chat.Message, string, error) {
+	r, ok := f.rooms[roomID]
+	if !ok {
+		return nil, "", chat.ErrNotFound
+	}
+	if _, ok := f.parts[id]; !ok {
+		return nil, "", chat.ErrNotFound
+	}
+	return nil, r.Status, nil
+}
+func (f *fakeStore) Log(_ context.Context, roomID string) ([]chat.Message, error) {
+	if _, ok := f.rooms[roomID]; !ok {
+		return nil, chat.ErrNotFound
+	}
+	return nil, nil
+}
+
+func newTestRouter(f *fakeStore) http.Handler {
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()))
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+	return r
+}
+
+func TestCreateRoom(t *testing.T) {
+	r := newTestRouter(newFake())
+	req := httptest.NewRequest(http.MethodPost, "/rooms", strings.NewReader(`{"name":"stream-1","created_by":"orchestrator"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+	require.Contains(t, w.Body.String(), `"id"`)
+}
+
+func TestCreateRoomMissingName(t *testing.T) {
+	r := newTestRouter(newFake())
+	req := httptest.NewRequest(http.MethodPost, "/rooms", strings.NewReader(`{}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestAddParticipantReturnsUUID(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/participants",
+		strings.NewReader(`{"name":"impl-1","role":"implementer"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+	require.Contains(t, w.Body.String(), `"id"`)
+}
+
+func TestAddParticipantInvalidRole(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/participants",
+		strings.NewReader(`{"name":"x","role":"wizard"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestSendMessage(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := `{"participant_id":"` + p.ID + `","body":"hello"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+func TestSendMessageArchived(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	_ = f.ArchiveRoom(context.Background(), rm.ID)
+	r := newTestRouter(f)
+	body := `{"participant_id":"` + p.ID + `","body":"late"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusConflict, w.Code)
+}
+
+func TestPollRequiresParticipant(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}

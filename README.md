@@ -39,7 +39,7 @@ POST   /rooms/{id}/participants         {name, role}                 -> 201 {id,
 GET    /rooms/{id}/participants                                      -> {participants,count}
 DELETE /rooms/{id}/participants/{participantId}                      -> 204
 POST   /rooms/{id}/messages             {participant_id, target?, kind?, body} -> 201 {message}
-GET    /rooms/{id}/messages?participant={uuid}  (poll, advances cursor) -> {messages,count,room_status,has_more}
+GET    /rooms/{id}/messages?participant={uuid}&wait={dur}  (poll, advances cursor) -> {messages,count,room_status,has_more}
 GET    /rooms/{id}/log?after={id}&limit={n}                          -> {messages,count,next}
 ```
 
@@ -50,6 +50,14 @@ duplication). `/log` returns at most `limit` messages (default
 `LOG_LIMIT_DEFAULT`, capped at `LOG_LIMIT_MAX`) with id greater than `after`;
 `next` is the id to pass as the following page's `after`, or `0` on the last
 page.
+
+A poll may long-poll with `?wait={dur}` (a Go duration like `10s`, clamped to
+`LONG_POLL_MAX`). When the cursor has nothing new, the request holds
+server-side, re-checking until a message arrives or `wait` elapses, then
+returns. Omitting `wait` (or `wait=0`) keeps the immediate-return behavior. The
+`chat_poll_wait_seconds` histogram tracks how long long-polls held. Each
+re-check is a full short transaction, so a waiting request holds no DB lock or
+connection between checks.
 
 Roles: `orchestrator|implementer|reviewer|human` (default `implementer`).
 Kinds: `message|system` (default `message`). Writes to an archived room
@@ -77,6 +85,7 @@ All via env (the chart maps camelCase values to these):
 | `ROOM_TTL` | `24h` | idle timeout; a room is auto-archived this long after its last message |
 | `ROOM_MAX_AGE` | `0` | absolute age cap from creation, regardless of activity; `0` disables |
 | `SWEEP_INTERVAL` | `5m` | TTL sweep cadence |
+| `LONG_POLL_MAX` | `30s` | cap on a poll's `?wait`; `0` disables long-polling |
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
 | `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |
 | `LOG_LIMIT_MAX` | `1000` | hard cap on a `/log` page size |

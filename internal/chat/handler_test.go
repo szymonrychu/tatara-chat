@@ -116,7 +116,7 @@ func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Me
 }
 
 func newTestRouter(f *fakeStore) http.Handler {
-	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()))
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), 0)
 	r := chi.NewRouter()
 	r.Route("/", h.Routes)
 	return r

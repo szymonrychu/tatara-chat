@@ -7,10 +7,15 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
+
+// defaultPollInterval is how often a long-poll re-checks the store while
+// waiting for new messages.
+const defaultPollInterval = time.Second
 
 // chatStore is the persistence surface the handler needs.
 type chatStore interface {
@@ -33,12 +38,17 @@ var (
 
 // Handler serves the chat API.
 type Handler struct {
-	store   chatStore
-	metrics *Metrics
+	store        chatStore
+	metrics      *Metrics
+	longPollMax  time.Duration // upper bound on a poll's ?wait; 0 disables long-poll
+	pollInterval time.Duration // re-check cadence while a long-poll waits
 }
 
-// NewHandler creates a chat Handler.
-func NewHandler(s chatStore, m *Metrics) *Handler { return &Handler{store: s, metrics: m} }
+// NewHandler creates a chat Handler. longPollMax caps the ?wait a poll may
+// request; 0 disables long-polling (every poll returns immediately).
+func NewHandler(s chatStore, m *Metrics, longPollMax time.Duration) *Handler {
+	return &Handler{store: s, metrics: m, longPollMax: longPollMax, pollInterval: defaultPollInterval}
+}
 
 // Routes registers chat routes on r.
 func (h *Handler) Routes(r chi.Router) {
@@ -310,20 +320,66 @@ func (h *Handler) pollMessages(w http.ResponseWriter, r *http.Request) {
 			"provide ?participant=<your participant id>")
 		return
 	}
-	msgs, status, hasMore, err := h.store.Poll(r.Context(), id, participant)
-	if errors.Is(err, ErrNotFound) {
-		WriteError(w, http.StatusNotFound, "room or participant not found", "participant", "join the room before polling")
+	wait, ok := h.pollWait(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to poll messages", "", "")
-		return
+
+	ctx := r.Context()
+	start := time.Now()
+	deadline := start.Add(wait)
+	for {
+		msgs, status, hasMore, err := h.store.Poll(ctx, id, participant)
+		if errors.Is(err, ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "room or participant not found", "participant", "join the room before polling")
+			return
+		}
+		if err != nil {
+			WriteError(w, http.StatusInternalServerError, "failed to poll messages", "", "")
+			return
+		}
+		// Stop waiting on an archived room: it can never receive new messages.
+		if len(msgs) > 0 || wait <= 0 || status == "archived" || !time.Now().Before(deadline) {
+			h.metrics.Polls.Inc()
+			if wait > 0 {
+				h.metrics.PollWait.Observe(time.Since(start).Seconds())
+			}
+			if msgs == nil {
+				msgs = []Message{}
+			}
+			WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "room_status": status, "has_more": hasMore})
+			return
+		}
+		interval := h.pollInterval
+		if rem := time.Until(deadline); rem < interval {
+			interval = rem
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
 	}
-	h.metrics.Polls.Inc()
-	if msgs == nil {
-		msgs = []Message{}
+}
+
+// pollWait parses the ?wait long-poll duration, clamped to [0, longPollMax]. A
+// missing or empty value yields 0 (immediate return). A malformed or negative
+// value writes a 400 and returns ok=false.
+func (h *Handler) pollWait(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	v := r.URL.Query().Get("wait")
+	if v == "" {
+		return 0, true
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "room_status": status, "has_more": hasMore})
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		WriteError(w, http.StatusBadRequest, "invalid wait parameter", "wait",
+			"wait must be a non-negative duration like 10s")
+		return 0, false
+	}
+	if d > h.longPollMax {
+		d = h.longPollMax
+	}
+	return d, true
 }
 
 func (h *Handler) log(w http.ResponseWriter, r *http.Request) {

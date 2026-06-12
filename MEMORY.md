@@ -5,6 +5,17 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-12 - **Long-poll via bounded internal re-check (issue #6).** Poll
+  takes optional `?wait=<dur>` clamped to `LONG_POLL_MAX` (env, default 30s; 0
+  disables). The handler loops: call store.Poll, return on first non-empty
+  result, else sleep `pollInterval` (1s, unexported handler field so tests set
+  it small) and re-check until `wait` elapses. Chose poll-with-backoff over
+  Postgres LISTEN/NOTIFY per KISS (rule 2); the issue itself recommended
+  starting here. Key property: each re-check is a full begin/commit Poll, so a
+  waiting request holds NO participant FOR UPDATE lock and NO pooled DB
+  connection between checks. Archived rooms short-circuit (status never yields
+  new messages). Metric `chat_poll_wait_seconds` (histogram) records held time;
+  `chat_polls_total` still counts one per request, not per re-check.
 - 2026-06-12 - **TTL is idle-based, not age-from-creation (issue #3).** Rooms
   carry `last_activity_at` (migration 0002, backfilled from message timestamps);
   AddMessage bumps it in the same statement via a data-modifying CTE (INSERT

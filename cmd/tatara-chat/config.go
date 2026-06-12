@@ -16,6 +16,7 @@ type config struct {
 	RoomTTL         time.Duration
 	RoomMaxAge      time.Duration
 	SweepInterval   time.Duration
+	LongPollMax     time.Duration
 	MaxPollBatch    int64
 	LogLimitDefault int64
 	LogLimitMax     int64
@@ -67,6 +68,10 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	longPollMax, err := envDurOr("LONG_POLL_MAX", 30*time.Second)
+	if err != nil {
+		return config{}, err
+	}
 	maxPollBatch, err := envIntOr("MAX_POLL_BATCH", 500)
 	if err != nil {
 		return config{}, err
@@ -87,6 +92,7 @@ func loadConfig(args []string) (config, error) {
 		RoomTTL:         ttl,
 		RoomMaxAge:      maxAge,
 		SweepInterval:   sweep,
+		LongPollMax:     longPollMax,
 		MaxPollBatch:    maxPollBatch,
 		LogLimitDefault: logLimitDefault,
 		LogLimitMax:     logLimitMax,
@@ -102,6 +108,7 @@ func loadConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room idle timeout before auto-archive")
 	fs.DurationVar(&cfg.RoomMaxAge, "room-max-age", cfg.RoomMaxAge, "Absolute room age cap before auto-archive (0 disables)")
 	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", cfg.SweepInterval, "TTL sweep interval")
+	fs.DurationVar(&cfg.LongPollMax, "long-poll-max", cfg.LongPollMax, "Max ?wait a poll may hold server-side (0 disables long-poll)")
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
 	fs.Int64Var(&cfg.LogLimitDefault, "log-limit-default", cfg.LogLimitDefault, "Default /log page size")
 	fs.Int64Var(&cfg.LogLimitMax, "log-limit-max", cfg.LogLimitMax, "Max /log page size")
@@ -125,6 +132,9 @@ func (c config) validate() error {
 	}
 	if c.SweepInterval <= 0 {
 		return fmt.Errorf("sweep-interval must be > 0")
+	}
+	if c.LongPollMax < 0 {
+		return fmt.Errorf("long-poll-max must be >= 0")
 	}
 	if c.MaxPollBatch <= 0 {
 		return fmt.Errorf("max-poll-batch must be > 0")

@@ -84,15 +84,33 @@ func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
 	return rm, nil
 }
 
-// ArchiveRoom sets a room's status to archived. Returns ErrNotFound when missing.
+// ArchiveRoom flips an active room to archived and writes a system closure
+// notice in the same transaction, mirroring ArchiveExpired so a deliberately
+// closed room always ends its log with an explicit closure entry. The flip and
+// the notice are atomic. Returns ErrNotFound when the room is missing or
+// already archived (so a second close cannot append a duplicate notice).
 func (s *Store) ArchiveRoom(ctx context.Context, id string) error {
-	tag, err := s.db.ExecContext(ctx, `UPDATE chat_rooms SET status = 'archived' WHERE id = $1`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("archive begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	tag, err := tx.ExecContext(ctx, `UPDATE chat_rooms SET status = 'archived' WHERE id = $1 AND status = 'active'`, id)
 	if err != nil {
 		return fmt.Errorf("archive room: %w", err)
 	}
 	n, _ := tag.RowsAffected()
 	if n == 0 {
 		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO chat_messages (room_id, kind, body)
+		VALUES ($1, 'system', 'room closed by orchestrator')`, id); err != nil {
+		return fmt.Errorf("archive notice: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("archive commit: %w", err)
 	}
 	return nil
 }

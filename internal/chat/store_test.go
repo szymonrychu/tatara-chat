@@ -220,6 +220,44 @@ func TestArchiveExpired(t *testing.T) {
 	require.Nil(t, msgs[0].AuthorID)
 }
 
+// A manually closed room ends its log with a system closure notice, exactly as
+// a TTL-archived one does. The manual (ArchiveRoom) and TTL (ArchiveExpired)
+// paths must stay in lockstep: both flip status and append a system message.
+func TestArchiveRoomWritesNotice(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.DefaultLimits())
+
+	manual, _ := s.CreateRoom(ctx, "manual", "orchestrator")
+	require.NoError(t, s.ArchiveRoom(ctx, manual.ID))
+
+	got, _ := s.GetRoom(ctx, manual.ID)
+	require.Equal(t, "archived", got.Status)
+
+	msgs, _, _ := s.Log(ctx, manual.ID, 0, 0)
+	require.Len(t, msgs, 1)
+	require.Equal(t, "system", msgs[0].Kind)
+	require.Nil(t, msgs[0].AuthorID)
+
+	// Parity: a TTL-archived room produces the same closure shape.
+	ttl, _ := s.CreateRoom(ctx, "ttl", "orchestrator")
+	_, err := db.Exec(`UPDATE chat_rooms SET last_activity_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, ttl.ID)
+	require.NoError(t, err)
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	tmsgs, _, _ := s.Log(ctx, ttl.ID, 0, 0)
+	require.Len(t, tmsgs, 1)
+	require.Equal(t, "system", tmsgs[0].Kind)
+	require.Nil(t, tmsgs[0].AuthorID)
+
+	// A second close neither errors silently nor appends a duplicate notice.
+	require.ErrorIs(t, s.ArchiveRoom(ctx, manual.ID), chat.ErrNotFound)
+	msgs, _, _ = s.Log(ctx, manual.ID, 0, 0)
+	require.Len(t, msgs, 1)
+}
+
 // An old room kept busy by recent messages is not archived: TTL is measured
 // from last activity, not creation.
 func TestArchiveExpiredKeepsActiveRoom(t *testing.T) {

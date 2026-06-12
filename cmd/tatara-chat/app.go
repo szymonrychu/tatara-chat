@@ -93,7 +93,11 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 	}
 
 	metrics := chat.NewMetrics(reg)
-	store := chat.NewStore(db)
+	store := chat.NewStore(db, chat.Limits{
+		MaxPollBatch:    cfg.MaxPollBatch,
+		LogLimitDefault: cfg.LogLimitDefault,
+		LogLimitMax:     cfg.LogLimitMax,
+	})
 	handler := chat.NewHandler(store, metrics)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())

@@ -14,6 +14,7 @@ type config struct {
 	OIDCIssuer      string
 	OIDCAudience    string
 	RoomTTL         time.Duration
+	RoomMaxAge      time.Duration
 	SweepInterval   time.Duration
 	MaxPollBatch    int64
 	LogLimitDefault int64
@@ -58,6 +59,10 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	maxAge, err := envDurOr("ROOM_MAX_AGE", 0)
+	if err != nil {
+		return config{}, err
+	}
 	sweep, err := envDurOr("SWEEP_INTERVAL", 5*time.Minute)
 	if err != nil {
 		return config{}, err
@@ -80,6 +85,7 @@ func loadConfig(args []string) (config, error) {
 		OIDCIssuer:      envOr("OIDC_ISSUER", "https://auth.szymonrichert.pl/realms/master"),
 		OIDCAudience:    envOr("OIDC_AUDIENCE", "tatara-chat"),
 		RoomTTL:         ttl,
+		RoomMaxAge:      maxAge,
 		SweepInterval:   sweep,
 		MaxPollBatch:    maxPollBatch,
 		LogLimitDefault: logLimitDefault,
@@ -93,7 +99,8 @@ func loadConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.PGDSN, "pg-dsn", cfg.PGDSN, "Postgres DSN")
 	fs.StringVar(&cfg.OIDCIssuer, "oidc-issuer", cfg.OIDCIssuer, "OIDC issuer URL")
 	fs.StringVar(&cfg.OIDCAudience, "oidc-audience", cfg.OIDCAudience, "OIDC audience")
-	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room auto-archive age")
+	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room idle timeout before auto-archive")
+	fs.DurationVar(&cfg.RoomMaxAge, "room-max-age", cfg.RoomMaxAge, "Absolute room age cap before auto-archive (0 disables)")
 	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", cfg.SweepInterval, "TTL sweep interval")
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
 	fs.Int64Var(&cfg.LogLimitDefault, "log-limit-default", cfg.LogLimitDefault, "Default /log page size")
@@ -112,6 +119,9 @@ func (c config) validate() error {
 	}
 	if c.RoomTTL <= 0 {
 		return fmt.Errorf("room-ttl must be > 0")
+	}
+	if c.RoomMaxAge < 0 {
+		return fmt.Errorf("room-max-age must be >= 0")
 	}
 	if c.SweepInterval <= 0 {
 		return fmt.Errorf("sweep-interval must be > 0")

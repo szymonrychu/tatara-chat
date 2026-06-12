@@ -16,11 +16,12 @@ var ErrRoomArchived = errors.New("room is archived")
 
 // Room is a named chat instance.
 type Room struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedBy string    `json:"created_by"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	CreatedBy      string    `json:"created_by"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastActivityAt time.Time `json:"last_activity_at"`
 }
 
 // Participant is an agent enrolled in a room. ID is server-generated and is

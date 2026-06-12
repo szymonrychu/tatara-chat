@@ -70,6 +70,7 @@ HTTP_ADDR: {{ .Values.httpAddr | quote }}
 OIDC_ISSUER: {{ .Values.oidcIssuer | quote }}
 OIDC_AUDIENCE: {{ .Values.oidcAudience | quote }}
 ROOM_TTL: {{ .Values.roomTtl | quote }}
+ROOM_MAX_AGE: {{ .Values.roomMaxAge | quote }}
 SWEEP_INTERVAL: {{ .Values.sweepInterval | quote }}
 MAX_POLL_BATCH: {{ .Values.maxPollBatch | quote }}
 LOG_LIMIT_DEFAULT: {{ .Values.logLimitDefault | quote }}

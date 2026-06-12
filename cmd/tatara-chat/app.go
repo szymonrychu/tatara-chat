@@ -101,7 +101,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 	handler := chat.NewHandler(store, metrics)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())
-	sweeper := chat.NewSweeper(store, cfg.RoomTTL, cfg.SweepInterval, logger, metrics)
+	sweeper := chat.NewSweeper(store, cfg.RoomTTL, cfg.RoomMaxAge, cfg.SweepInterval, logger, metrics)
 	sweeper.Start(sweepCtx)
 
 	verifier, err := auth.NewVerifier(ctx, auth.Config{Issuer: cfg.OIDCIssuer, Audience: cfg.OIDCAudience})

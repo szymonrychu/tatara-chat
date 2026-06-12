@@ -8,7 +8,7 @@ stream exchange findings and remarks *during* work, not just at phase or
 task boundaries. The orchestrator (main agent) spawns a room, adds and
 removes subagents as participants, hands each subagent a
 `(room_id, participant_id)` handle, and closes the room when the stream
-finishes (or it auto-closes after 24h).
+finishes (or it auto-closes after 24h of inactivity).
 
 The chat model is adapted from `spellslinger-reveries`; conventions mirror
 the sibling `tatara-memory` service (Go, `database/sql` + pgx stdlib,
@@ -74,7 +74,8 @@ All via env (the chart maps camelCase values to these):
 | `PG_DSN` | (required) | Postgres DSN; in-cluster from the cnpg `uri` secret |
 | `OIDC_ISSUER` | `https://auth.szymonrichert.pl/realms/master` | token issuer |
 | `OIDC_AUDIENCE` | `tatara-chat` | required `aud` |
-| `ROOM_TTL` | `24h` | auto-archive age (from room creation) |
+| `ROOM_TTL` | `24h` | idle timeout; a room is auto-archived this long after its last message |
+| `ROOM_MAX_AGE` | `0` | absolute age cap from creation, regardless of activity; `0` disables |
 | `SWEEP_INTERVAL` | `5m` | TTL sweep cadence |
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
 | `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |

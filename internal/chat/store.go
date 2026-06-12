@@ -36,8 +36,8 @@ func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, e
 	err := s.db.QueryRowContext(ctx, `
 		INSERT INTO chat_rooms (name, created_by)
 		VALUES ($1, $2)
-		RETURNING id, name, created_by, status, created_at`,
-		name, createdBy).Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt)
+		RETURNING id, name, created_by, status, created_at, last_activity_at`,
+		name, createdBy).Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt, &rm.LastActivityAt)
 	if err != nil {
 		return Room{}, fmt.Errorf("create room: %w", err)
 	}
@@ -46,7 +46,7 @@ func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, e
 
 // ListRooms returns rooms, optionally filtered by status, newest first.
 func (s *Store) ListRooms(ctx context.Context, status string) ([]Room, error) {
-	q := `SELECT id, name, created_by, status, created_at FROM chat_rooms`
+	q := `SELECT id, name, created_by, status, created_at, last_activity_at FROM chat_rooms`
 	var args []any
 	if status != "" {
 		q += ` WHERE status = $1`
@@ -61,7 +61,7 @@ func (s *Store) ListRooms(ctx context.Context, status string) ([]Room, error) {
 	var out []Room
 	for rows.Next() {
 		var rm Room
-		if err := rows.Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt); err != nil {
+		if err := rows.Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt, &rm.LastActivityAt); err != nil {
 			return nil, fmt.Errorf("scan room: %w", err)
 		}
 		out = append(out, rm)
@@ -73,8 +73,8 @@ func (s *Store) ListRooms(ctx context.Context, status string) ([]Room, error) {
 func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
 	var rm Room
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, created_by, status, created_at FROM chat_rooms WHERE id = $1`,
-		id).Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt)
+		SELECT id, name, created_by, status, created_at, last_activity_at FROM chat_rooms WHERE id = $1`,
+		id).Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt, &rm.LastActivityAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Room{}, ErrNotFound
 	}
@@ -184,14 +184,20 @@ func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target 
 	}
 	var m Message
 	err = s.db.QueryRowContext(ctx, `
-		INSERT INTO chat_messages (room_id, author_id, author_name, target_id, kind, body)
-		SELECT $1, p.id, p.name, $3, $4, $5
-		FROM chat_participants p
-		WHERE p.id = $2 AND p.room_id = $1 AND p.left_at IS NULL
-		  AND ($3::uuid IS NULL OR EXISTS (
-		    SELECT 1 FROM chat_participants t
-		    WHERE t.id = $3 AND t.room_id = $1 AND t.left_at IS NULL))
-		RETURNING id, room_id, author_id, author_name, target_id, kind, body, created_at`,
+		WITH ins AS (
+			INSERT INTO chat_messages (room_id, author_id, author_name, target_id, kind, body)
+			SELECT $1, p.id, p.name, $3, $4, $5
+			FROM chat_participants p
+			WHERE p.id = $2 AND p.room_id = $1 AND p.left_at IS NULL
+			  AND ($3::uuid IS NULL OR EXISTS (
+			    SELECT 1 FROM chat_participants t
+			    WHERE t.id = $3 AND t.room_id = $1 AND t.left_at IS NULL))
+			RETURNING id, room_id, author_id, author_name, target_id, kind, body, created_at
+		), bump AS (
+			UPDATE chat_rooms SET last_activity_at = ins.created_at
+			FROM ins WHERE chat_rooms.id = ins.room_id
+		)
+		SELECT id, room_id, author_id, author_name, target_id, kind, body, created_at FROM ins`,
 		roomID, authorID, target, kind, body).Scan(
 		&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -279,10 +285,12 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Messa
 	return filterVisible(all, participantID), rm.Status, hasMore, nil
 }
 
-// ArchiveExpired archives every active room older than ttl (measured from
-// created_at), writes a system notice into each, and returns the count
-// archived. Runs in one transaction.
-func (s *Store) ArchiveExpired(ctx context.Context, ttl time.Duration) (int, error) {
+// ArchiveExpired archives active rooms that have gone idle: those whose
+// last activity is older than ttl. When maxAge > 0 it also archives any room
+// older than maxAge from creation regardless of activity, an absolute safety
+// cap against rooms kept alive by a stuck poller. Writes a system notice into
+// each and returns the count archived. Runs in one transaction.
+func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("ttl begin tx: %w", err)
@@ -291,8 +299,10 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl time.Duration) (int, err
 
 	rows, err := tx.QueryContext(ctx, `
 		UPDATE chat_rooms SET status = 'archived'
-		WHERE status = 'active' AND created_at < NOW() - make_interval(secs => $1)
-		RETURNING id`, ttl.Seconds())
+		WHERE status = 'active'
+		  AND (last_activity_at < NOW() - make_interval(secs => $1)
+		       OR ($2 > 0 AND created_at < NOW() - make_interval(secs => $2)))
+		RETURNING id`, ttl.Seconds(), maxAge.Seconds())
 	if err != nil {
 		return 0, fmt.Errorf("ttl archive: %w", err)
 	}
@@ -313,7 +323,7 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl time.Duration) (int, err
 	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO chat_messages (room_id, kind, body)
-			VALUES ($1, 'system', 'room auto-archived after TTL')`, id); err != nil {
+			VALUES ($1, 'system', 'room auto-archived after inactivity')`, id); err != nil {
 			return 0, fmt.Errorf("ttl notice: %w", err)
 		}
 	}

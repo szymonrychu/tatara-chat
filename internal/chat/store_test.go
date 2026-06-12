@@ -199,24 +199,75 @@ func TestArchiveExpired(t *testing.T) {
 	defer db.Close()
 	s := chat.NewStore(db, chat.DefaultLimits())
 
-	old, _ := s.CreateRoom(ctx, "old", "orchestrator")
+	idle, _ := s.CreateRoom(ctx, "idle", "orchestrator")
 	fresh, _ := s.CreateRoom(ctx, "fresh", "orchestrator")
-	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, old.ID)
+	// idle: no activity for 48h. fresh: just created, so last activity is now.
+	_, err := db.Exec(`UPDATE chat_rooms SET last_activity_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, idle.ID)
 	require.NoError(t, err)
 
-	n, err := s.ArchiveExpired(ctx, 24*time.Hour)
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
-	go1, _ := s.GetRoom(ctx, old.ID)
+	go1, _ := s.GetRoom(ctx, idle.ID)
 	require.Equal(t, "archived", go1.Status)
 	go2, _ := s.GetRoom(ctx, fresh.ID)
 	require.Equal(t, "active", go2.Status)
 
-	msgs, _, _ := s.Log(ctx, old.ID, 0, 0)
+	msgs, _, _ := s.Log(ctx, idle.ID, 0, 0)
 	require.Len(t, msgs, 1)
 	require.Equal(t, "system", msgs[0].Kind)
 	require.Nil(t, msgs[0].AuthorID)
+}
+
+// An old room kept busy by recent messages is not archived: TTL is measured
+// from last activity, not creation.
+func TestArchiveExpiredKeepsActiveRoom(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.DefaultLimits())
+
+	rm, _ := s.CreateRoom(ctx, "busy", "orchestrator")
+	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
+	// Room created long ago but a message just arrived; AddMessage bumps activity.
+	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '72 hours' WHERE id = $1`, rm.ID)
+	require.NoError(t, err)
+	_, err = s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "still working")
+	require.NoError(t, err)
+
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour, 0)
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+
+	got, _ := s.GetRoom(ctx, rm.ID)
+	require.Equal(t, "active", got.Status)
+}
+
+// The absolute max-age cap archives a still-active room past maxAge, guarding
+// against zombie rooms kept alive by a stuck poller.
+func TestArchiveExpiredMaxAgeCap(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.DefaultLimits())
+
+	rm, _ := s.CreateRoom(ctx, "zombie", "orchestrator")
+	// Old room, but activity is recent so the idle TTL alone would keep it.
+	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '8 days' WHERE id = $1`, rm.ID)
+	require.NoError(t, err)
+
+	// Disabled cap leaves it active.
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour, 0)
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+
+	// 7-day cap archives it.
+	n, err = s.ArchiveExpired(ctx, 24*time.Hour, 7*24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	got, _ := s.GetRoom(ctx, rm.ID)
+	require.Equal(t, "archived", got.Status)
 }
 
 func TestConcurrentPollNoDup(t *testing.T) {
@@ -282,10 +333,10 @@ func TestPollDeliversSystemNotice(t *testing.T) {
 	s := chat.NewStore(db, chat.DefaultLimits())
 	rm, _ := s.CreateRoom(ctx, "old", "orchestrator")
 	p, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
-	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, rm.ID)
+	_, err := db.Exec(`UPDATE chat_rooms SET last_activity_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, rm.ID)
 	require.NoError(t, err)
 
-	n, err := s.ArchiveExpired(ctx, 24*time.Hour)
+	n, err := s.ArchiveExpired(ctx, 24*time.Hour, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 

@@ -39,9 +39,17 @@ POST   /rooms/{id}/participants         {name, role}                 -> 201 {id,
 GET    /rooms/{id}/participants                                      -> {participants,count}
 DELETE /rooms/{id}/participants/{participantId}                      -> 204
 POST   /rooms/{id}/messages             {participant_id, target?, kind?, body} -> 201 {message}
-GET    /rooms/{id}/messages?participant={uuid}  (poll, advances cursor) -> {messages,count,room_status}
-GET    /rooms/{id}/log                                               -> {messages,count}
+GET    /rooms/{id}/messages?participant={uuid}  (poll, advances cursor) -> {messages,count,room_status,has_more}
+GET    /rooms/{id}/log?after={id}&limit={n}                          -> {messages,count,next}
 ```
+
+Polls and `/log` are bounded. A poll returns at most `MAX_POLL_BATCH`
+messages; `has_more=true` means the cap was hit, so poll again immediately to
+drain the rest (the cursor has already advanced, so there is no loss or
+duplication). `/log` returns at most `limit` messages (default
+`LOG_LIMIT_DEFAULT`, capped at `LOG_LIMIT_MAX`) with id greater than `after`;
+`next` is the id to pass as the following page's `after`, or `0` on the last
+page.
 
 Roles: `orchestrator|implementer|reviewer|human` (default `implementer`).
 Kinds: `message|system` (default `message`). Writes to an archived room
@@ -68,6 +76,9 @@ All via env (the chart maps camelCase values to these):
 | `OIDC_AUDIENCE` | `tatara-chat` | required `aud` |
 | `ROOM_TTL` | `24h` | auto-archive age (from room creation) |
 | `SWEEP_INTERVAL` | `5m` | TTL sweep cadence |
+| `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
+| `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |
+| `LOG_LIMIT_MAX` | `1000` | hard cap on a `/log` page size |
 | `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 | `OTLP_ENDPOINT` | (empty) | OTLP traces; empty disables |
 

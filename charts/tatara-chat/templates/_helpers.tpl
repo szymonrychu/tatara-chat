@@ -71,6 +71,9 @@ OIDC_ISSUER: {{ .Values.oidcIssuer | quote }}
 OIDC_AUDIENCE: {{ .Values.oidcAudience | quote }}
 ROOM_TTL: {{ .Values.roomTtl | quote }}
 SWEEP_INTERVAL: {{ .Values.sweepInterval | quote }}
+MAX_POLL_BATCH: {{ .Values.maxPollBatch | quote }}
+LOG_LIMIT_DEFAULT: {{ .Values.logLimitDefault | quote }}
+LOG_LIMIT_MAX: {{ .Values.logLimitMax | quote }}
 LOG_LEVEL: {{ .Values.logLevel | quote }}
 OTLP_ENDPOINT: {{ .Values.otlpEndpoint | quote }}
 {{- end -}}

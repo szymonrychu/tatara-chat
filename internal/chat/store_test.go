@@ -16,7 +16,7 @@ func TestRoomLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 
 	rm, err := s.CreateRoom(ctx, "stream-x", "orchestrator")
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestParticipantLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 
 	rm, err := s.CreateRoom(ctx, "stream-y", "orchestrator")
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestMessagesPollLog(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 
 	rm, _ := s.CreateRoom(ctx, "stream-z", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
@@ -86,22 +86,23 @@ func TestMessagesPollLog(t *testing.T) {
 	_, err = s.AddMessage(ctx, rm.ID, a.ID, &b.ID, "message", "dm to b")
 	require.NoError(t, err)
 
-	msgs, status, err := s.Poll(ctx, rm.ID, b.ID)
+	msgs, status, _, err := s.Poll(ctx, rm.ID, b.ID)
 	require.NoError(t, err)
 	require.Equal(t, "active", status)
 	require.Len(t, msgs, 2)
 
-	msgs, _, err = s.Poll(ctx, rm.ID, b.ID)
+	msgs, _, _, err = s.Poll(ctx, rm.ID, b.ID)
 	require.NoError(t, err)
 	require.Len(t, msgs, 0)
 
-	msgs, _, err = s.Poll(ctx, rm.ID, a.ID)
+	msgs, _, _, err = s.Poll(ctx, rm.ID, a.ID)
 	require.NoError(t, err)
 	require.Len(t, msgs, 2)
 
-	all, err := s.Log(ctx, rm.ID)
+	all, next, err := s.Log(ctx, rm.ID, 0, 0)
 	require.NoError(t, err)
 	require.Len(t, all, 2)
+	require.Zero(t, next)
 
 	_, err = s.AddMessage(ctx, rm.ID, "00000000-0000-0000-0000-000000000000", nil, "message", "x")
 	require.ErrorIs(t, err, chat.ErrNotFound)
@@ -111,11 +112,92 @@ func TestMessagesPollLog(t *testing.T) {
 	require.ErrorIs(t, err, chat.ErrRoomArchived)
 }
 
+func TestPollDrainsOverPages(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.Limits{MaxPollBatch: 3, LogLimitDefault: 500, LogLimitMax: 1000})
+
+	rm, _ := s.CreateRoom(ctx, "drain", "orchestrator")
+	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
+	b, _ := s.AddParticipant(ctx, rm.ID, "b", "reviewer")
+	for i := 0; i < 7; i++ {
+		_, err := s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "m")
+		require.NoError(t, err)
+	}
+
+	// b drains all 7 over multiple capped polls: 3 + 3 + 1 with no loss or
+	// duplication, has_more true until the final partial page.
+	var seen []int64
+	for i := 0; ; i++ {
+		require.Less(t, i, 10, "drain did not terminate")
+		msgs, _, hasMore, err := s.Poll(ctx, rm.ID, b.ID)
+		require.NoError(t, err)
+		for _, m := range msgs {
+			seen = append(seen, m.ID)
+		}
+		if !hasMore {
+			require.Less(t, len(msgs), 3)
+			break
+		}
+		require.Len(t, msgs, 3)
+	}
+	require.Len(t, seen, 7)
+	for i := 1; i < len(seen); i++ {
+		require.Greater(t, seen[i], seen[i-1], "ids must be strictly increasing (no dup, in order)")
+	}
+
+	// Cursor invariant: a follow-up poll returns nothing and does not report more.
+	msgs, _, hasMore, err := s.Poll(ctx, rm.ID, b.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 0)
+	require.False(t, hasMore)
+}
+
+func TestLogPagination(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.Limits{MaxPollBatch: 500, LogLimitDefault: 2, LogLimitMax: 3})
+
+	rm, _ := s.CreateRoom(ctx, "page", "orchestrator")
+	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
+	for i := 0; i < 5; i++ {
+		_, err := s.AddMessage(ctx, rm.ID, a.ID, nil, "message", "m")
+		require.NoError(t, err)
+	}
+
+	// Default page size (2) walks the whole log via next.
+	var ids []int64
+	var after int64
+	for {
+		msgs, next, err := s.Log(ctx, rm.ID, after, 0)
+		require.NoError(t, err)
+		for _, m := range msgs {
+			ids = append(ids, m.ID)
+		}
+		if next == 0 {
+			require.Less(t, len(msgs), 2)
+			break
+		}
+		require.Len(t, msgs, 2)
+		require.Equal(t, msgs[len(msgs)-1].ID, next)
+		after = next
+	}
+	require.Len(t, ids, 5)
+
+	// limit above the max is clamped to LogLimitMax (3).
+	msgs, next, err := s.Log(ctx, rm.ID, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, msgs, 3)
+	require.Equal(t, msgs[2].ID, next)
+}
+
 func TestArchiveExpired(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 
 	old, _ := s.CreateRoom(ctx, "old", "orchestrator")
 	fresh, _ := s.CreateRoom(ctx, "fresh", "orchestrator")
@@ -131,7 +213,7 @@ func TestArchiveExpired(t *testing.T) {
 	go2, _ := s.GetRoom(ctx, fresh.ID)
 	require.Equal(t, "active", go2.Status)
 
-	msgs, _ := s.Log(ctx, old.ID)
+	msgs, _, _ := s.Log(ctx, old.ID, 0, 0)
 	require.Len(t, msgs, 1)
 	require.Equal(t, "system", msgs[0].Kind)
 	require.Nil(t, msgs[0].AuthorID)
@@ -141,7 +223,7 @@ func TestConcurrentPollNoDup(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 	rm, _ := s.CreateRoom(ctx, "race", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
 	for i := 0; i < 20; i++ {
@@ -151,7 +233,7 @@ func TestConcurrentPollNoDup(t *testing.T) {
 	ch := make(chan res, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			msgs, _, err := s.Poll(ctx, rm.ID, a.ID)
+			msgs, _, _, err := s.Poll(ctx, rm.ID, a.ID)
 			require.NoError(t, err)
 			ch <- res{len(msgs)}
 		}()
@@ -164,7 +246,7 @@ func TestAddMessageRejectsForeignTarget(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 	r1, _ := s.CreateRoom(ctx, "r1", "orchestrator")
 	r2, _ := s.CreateRoom(ctx, "r2", "orchestrator")
 	a, _ := s.AddParticipant(ctx, r1.ID, "a", "implementer")
@@ -182,7 +264,7 @@ func TestCountActiveRooms(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 
 	_, _ = s.CreateRoom(ctx, "a", "orchestrator")
 	r2, _ := s.CreateRoom(ctx, "b", "orchestrator")
@@ -197,7 +279,7 @@ func TestPollDeliversSystemNotice(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db)
+	s := chat.NewStore(db, chat.DefaultLimits())
 	rm, _ := s.CreateRoom(ctx, "old", "orchestrator")
 	p, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
 	_, err := db.Exec(`UPDATE chat_rooms SET created_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, rm.ID)
@@ -207,7 +289,7 @@ func TestPollDeliversSystemNotice(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
-	msgs, status, err := s.Poll(ctx, rm.ID, p.ID)
+	msgs, status, _, err := s.Poll(ctx, rm.ID, p.ID)
 	require.NoError(t, err)
 	require.Equal(t, "archived", status)
 	require.Len(t, msgs, 1)

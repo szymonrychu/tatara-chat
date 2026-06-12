@@ -98,21 +98,21 @@ func (f *fakeStore) AddMessage(_ context.Context, roomID, authorID string, targe
 	aid := authorID
 	return chat.Message{ID: 1, RoomID: roomID, AuthorID: &aid, AuthorName: p.Name, TargetID: target, Kind: kind, Body: body, CreatedAt: time.Now()}, nil
 }
-func (f *fakeStore) Poll(_ context.Context, roomID, id string) ([]chat.Message, string, error) {
+func (f *fakeStore) Poll(_ context.Context, roomID, id string) ([]chat.Message, string, bool, error) {
 	r, ok := f.rooms[roomID]
 	if !ok {
-		return nil, "", chat.ErrNotFound
+		return nil, "", false, chat.ErrNotFound
 	}
 	if _, ok := f.parts[id]; !ok {
-		return nil, "", chat.ErrNotFound
+		return nil, "", false, chat.ErrNotFound
 	}
-	return nil, r.Status, nil
+	return nil, r.Status, false, nil
 }
-func (f *fakeStore) Log(_ context.Context, roomID string) ([]chat.Message, error) {
+func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Message, int64, error) {
 	if _, ok := f.rooms[roomID]; !ok {
-		return nil, chat.ErrNotFound
+		return nil, 0, chat.ErrNotFound
 	}
-	return nil, nil
+	return nil, 0, nil
 }
 
 func newTestRouter(f *fakeStore) http.Handler {
@@ -236,6 +236,39 @@ func TestPollHappyPath(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"room_status"`)
+}
+
+func TestPollReportsHasMore(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"has_more"`)
+}
+
+func TestLogReturnsNext(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/log?after=5&limit=10", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"next"`)
+}
+
+func TestLogRejectsBadLimit(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/log?limit=abc", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestMalformedRoomIDIs404(t *testing.T) {

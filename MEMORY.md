@@ -5,6 +5,14 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-12 - **Poll/Log paginated (issue #1).** Poll caps the raw fetch at
+  `MAX_POLL_BATCH` via SQL LIMIT (before filterVisible) and returns `has_more =
+  (rows == cap)`. has_more is derived from `len == cap` rather than fetching
+  cap+1, so a backlog that is an exact multiple of the cap costs one extra empty
+  poll - accepted for simplicity; no loss or duplication either way since the
+  cursor advances to the last fetched id. Log takes `?after&limit` (limit
+  defaults to `LOG_LIMIT_DEFAULT`, clamped to `LOG_LIMIT_MAX`) and returns
+  `next` (0 on the last page). Limits live on the Store via `chat.Limits`.
 - 2026-06-05 - **Task 17 shipped.** Helm chart at charts/tatara-chat; single cnpg `cluster` subchart (alias postgres); no secret.yaml (no app secret needed - OIDC verify only); no networkpolicy (MVP deferral per ROADMAP); PG_DSN projected via secretKeyRef from cnpg-generated app secret; envFrom ConfigMap only; cluster-agnostic (imagePullSecrets [], ingress.enabled false, no storageClass/affinity); Chart.lock committed, tgz gitignored per tatara-chat .gitignore pattern.
 - 2026-06-05 - **AddMessage room-status check is non-transactional (benign TOCTOU).**
   AddMessage reads room status via GetRoom then inserts; a concurrent archive

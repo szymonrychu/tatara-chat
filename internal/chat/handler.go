@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -21,8 +22,8 @@ type chatStore interface {
 	RemoveParticipant(ctx context.Context, roomID, participantID string) error
 	ListParticipants(ctx context.Context, roomID string) ([]Participant, error)
 	AddMessage(ctx context.Context, roomID, authorID string, target *string, kind, body string) (Message, error)
-	Poll(ctx context.Context, roomID, participantID string) ([]Message, string, error)
-	Log(ctx context.Context, roomID string) ([]Message, error)
+	Poll(ctx context.Context, roomID, participantID string) ([]Message, string, bool, error)
+	Log(ctx context.Context, roomID string, after, limit int64) ([]Message, int64, error)
 }
 
 var (
@@ -309,7 +310,7 @@ func (h *Handler) pollMessages(w http.ResponseWriter, r *http.Request) {
 			"provide ?participant=<your participant id>")
 		return
 	}
-	msgs, status, err := h.store.Poll(r.Context(), id, participant)
+	msgs, status, hasMore, err := h.store.Poll(r.Context(), id, participant)
 	if errors.Is(err, ErrNotFound) {
 		WriteError(w, http.StatusNotFound, "room or participant not found", "participant", "join the room before polling")
 		return
@@ -322,7 +323,7 @@ func (h *Handler) pollMessages(w http.ResponseWriter, r *http.Request) {
 	if msgs == nil {
 		msgs = []Message{}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "room_status": status})
+	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "room_status": status, "has_more": hasMore})
 }
 
 func (h *Handler) log(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +331,15 @@ func (h *Handler) log(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		return
 	}
-	msgs, err := h.store.Log(r.Context(), id)
+	after, ok := queryInt(w, r, "after")
+	if !ok {
+		return
+	}
+	limit, ok := queryInt(w, r, "limit")
+	if !ok {
+		return
+	}
+	msgs, next, err := h.store.Log(r.Context(), id, after, limit)
 	if errors.Is(err, ErrNotFound) {
 		WriteError(w, http.StatusNotFound, "room not found", "id", "check the room id")
 		return
@@ -342,5 +351,21 @@ func (h *Handler) log(w http.ResponseWriter, r *http.Request) {
 	if msgs == nil {
 		msgs = []Message{}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs)})
+	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "next": next})
+}
+
+// queryInt parses a non-negative integer query parameter. A missing or empty
+// value yields 0 (the store applies its default). A malformed value writes a
+// 400 and returns ok=false.
+func queryInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		WriteError(w, http.StatusBadRequest, "invalid "+name+" parameter", name, "must be a non-negative integer")
+		return 0, false
+	}
+	return n, true
 }

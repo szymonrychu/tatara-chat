@@ -8,13 +8,27 @@ import (
 	"time"
 )
 
+// Limits bounds the result sets Poll and Log return so a room's backlog never
+// loads into a single unbounded response. All values are message counts.
+type Limits struct {
+	MaxPollBatch    int64 // cap on messages fetched per Poll before filtering
+	LogLimitDefault int64 // Log page size when the caller sends no limit
+	LogLimitMax     int64 // hard cap on a Log page size
+}
+
+// DefaultLimits returns the limits used when none are configured.
+func DefaultLimits() Limits {
+	return Limits{MaxPollBatch: 500, LogLimitDefault: 500, LogLimitMax: 1000}
+}
+
 // Store persists rooms, participants, and messages on a *sql.DB (pgx stdlib).
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	limits Limits
 }
 
 // NewStore creates a chat Store.
-func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+func NewStore(db *sql.DB, limits Limits) *Store { return &Store{db: db, limits: limits} }
 
 // CreateRoom inserts a new active room.
 func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, error) {
@@ -191,19 +205,24 @@ func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target 
 
 // Poll returns the messages visible to the participant with id greater than
 // the participant's read cursor, advances the cursor to the max fetched id,
-// and returns the room status. A FOR UPDATE row lock on the participant row
-// serializes concurrent polls, preventing cursor overwrites and duplicate
-// delivery. The cursor advances past global messages the participant filtered
-// out so they are not re-scanned.
-func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Message, string, error) {
+// and returns the room status plus hasMore. A FOR UPDATE row lock on the
+// participant row serializes concurrent polls, preventing cursor overwrites
+// and duplicate delivery. The cursor advances past global messages the
+// participant filtered out so they are not re-scanned.
+//
+// The batch is capped at Limits.MaxPollBatch raw messages, applied as a SQL
+// LIMIT before filterVisible. hasMore is true when the cap was reached, so a
+// caller drains the rest by polling again immediately. A capped page may
+// return fewer than the cap visible messages while still advancing the cursor.
+func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Message, string, bool, error) {
 	rm, err := s.GetRoom(ctx, roomID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("poll begin tx: %w", err)
+		return nil, "", false, fmt.Errorf("poll begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -214,30 +233,30 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Messa
 		FOR UPDATE`,
 		participantID, roomID).Scan(&cursor)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", ErrNotFound
+		return nil, "", false, ErrNotFound
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("poll cursor: %w", err)
+		return nil, "", false, fmt.Errorf("poll cursor: %w", err)
 	}
 
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, room_id, author_id, author_name, target_id, kind, body, created_at
-		FROM chat_messages WHERE room_id = $1 AND id > $2 ORDER BY id`,
-		roomID, cursor)
+		FROM chat_messages WHERE room_id = $1 AND id > $2 ORDER BY id LIMIT $3`,
+		roomID, cursor, s.limits.MaxPollBatch)
 	if err != nil {
-		return nil, "", fmt.Errorf("poll messages: %w", err)
+		return nil, "", false, fmt.Errorf("poll messages: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var all []Message
 	for rows.Next() {
 		var m Message
 		if err := rows.Scan(&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt); err != nil {
-			return nil, "", fmt.Errorf("scan message: %w", err)
+			return nil, "", false, fmt.Errorf("scan message: %w", err)
 		}
 		all = append(all, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, "", fmt.Errorf("poll rows: %w", err)
+		return nil, "", false, fmt.Errorf("poll rows: %w", err)
 	}
 
 	newCursor := cursor
@@ -249,14 +268,15 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Messa
 			UPDATE chat_participants SET last_seen_id = $3
 			WHERE id = $1 AND room_id = $2`,
 			participantID, roomID, newCursor); err != nil {
-			return nil, "", fmt.Errorf("advance cursor: %w", err)
+			return nil, "", false, fmt.Errorf("advance cursor: %w", err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, "", fmt.Errorf("poll commit: %w", err)
+		return nil, "", false, fmt.Errorf("poll commit: %w", err)
 	}
-	return filterVisible(all, participantID), rm.Status, nil
+	hasMore := int64(len(all)) == s.limits.MaxPollBatch
+	return filterVisible(all, participantID), rm.Status, hasMore, nil
 }
 
 // ArchiveExpired archives every active room older than ttl (measured from
@@ -313,26 +333,47 @@ func (s *Store) CountActiveRooms(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// Log returns every message in a room in id order, without advancing any
-// cursor. Used for review.
-func (s *Store) Log(ctx context.Context, roomID string) ([]Message, error) {
+// Log returns a bounded page of a room's messages in id order, without
+// advancing any cursor. Used for review. Only messages with id greater than
+// after are returned (after <= 0 starts from the beginning). The page size is
+// limit, clamped to Limits.LogLimitMax, defaulting to Limits.LogLimitDefault
+// when limit <= 0. next is the id to pass as after to fetch the following
+// page, or 0 when this page is the last one.
+func (s *Store) Log(ctx context.Context, roomID string, after, limit int64) ([]Message, int64, error) {
 	if _, err := s.GetRoom(ctx, roomID); err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	if limit <= 0 {
+		limit = s.limits.LogLimitDefault
+	}
+	if limit > s.limits.LogLimitMax {
+		limit = s.limits.LogLimitMax
+	}
+	if after < 0 {
+		after = 0
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, room_id, author_id, author_name, target_id, kind, body, created_at
-		FROM chat_messages WHERE room_id = $1 ORDER BY id`, roomID)
+		FROM chat_messages WHERE room_id = $1 AND id > $2 ORDER BY id LIMIT $3`,
+		roomID, after, limit)
 	if err != nil {
-		return nil, fmt.Errorf("log messages: %w", err)
+		return nil, 0, fmt.Errorf("log messages: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Message
 	for rows.Next() {
 		var m Message
 		if err := rows.Scan(&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan message: %w", err)
+			return nil, 0, fmt.Errorf("scan message: %w", err)
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	var next int64
+	if int64(len(out)) == limit {
+		next = out[len(out)-1].ID
+	}
+	return out, next, nil
 }

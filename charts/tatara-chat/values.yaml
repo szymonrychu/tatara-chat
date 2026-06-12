@@ -13,6 +13,9 @@ oidcIssuer: "https://auth.szymonrichert.pl/realms/master"
 oidcAudience: "tatara-chat"
 roomTtl: "24h"
 sweepInterval: "5m"
+maxPollBatch: 500
+logLimitDefault: 500
+logLimitMax: 1000
 logLevel: "info"
 otlpEndpoint: ""
 

@@ -9,26 +9,28 @@ import (
 
 // sweepStore is the persistence surface the sweeper needs.
 type sweepStore interface {
-	ArchiveExpired(ctx context.Context, ttl time.Duration) (int, error)
+	ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (int, error)
 	CountActiveRooms(ctx context.Context) (int, error)
 }
 
-// Sweeper periodically archives rooms older than ttl.
+// Sweeper periodically archives idle rooms (and rooms past maxAge, when set).
 type Sweeper struct {
 	store    sweepStore
 	ttl      time.Duration
+	maxAge   time.Duration
 	interval time.Duration
 	log      *slog.Logger
 	metrics  *Metrics
 	wg       sync.WaitGroup
 }
 
-// NewSweeper creates a Sweeper. A nil logger falls back to slog.Default.
-func NewSweeper(s sweepStore, ttl, interval time.Duration, log *slog.Logger, m *Metrics) *Sweeper {
+// NewSweeper creates a Sweeper. maxAge <= 0 disables the absolute age cap. A
+// nil logger falls back to slog.Default.
+func NewSweeper(s sweepStore, ttl, maxAge, interval time.Duration, log *slog.Logger, m *Metrics) *Sweeper {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Sweeper{store: s, ttl: ttl, interval: interval, log: log, metrics: m}
+	return &Sweeper{store: s, ttl: ttl, maxAge: maxAge, interval: interval, log: log, metrics: m}
 }
 
 // Start runs the sweep loop until ctx is cancelled.
@@ -43,7 +45,7 @@ func (s *Sweeper) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				n, err := s.store.ArchiveExpired(ctx, s.ttl)
+				n, err := s.store.ArchiveExpired(ctx, s.ttl, s.maxAge)
 				if err != nil {
 					s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
 					continue

@@ -13,6 +13,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.Equal(t, ":8080", cfg.HTTPAddr)
 	require.Equal(t, "tatara-chat", cfg.OIDCAudience)
 	require.Equal(t, 24*time.Hour, cfg.RoomTTL)
+	require.Equal(t, time.Duration(0), cfg.RoomMaxAge)
 	require.Equal(t, 5*time.Minute, cfg.SweepInterval)
 	require.Equal(t, int64(500), cfg.MaxPollBatch)
 	require.Equal(t, int64(500), cfg.LogLimitDefault)

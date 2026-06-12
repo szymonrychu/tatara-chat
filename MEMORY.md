@@ -5,6 +5,15 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-12 - **TTL is idle-based, not age-from-creation (issue #3).** Rooms
+  carry `last_activity_at` (migration 0002, backfilled from message timestamps);
+  AddMessage bumps it in the same statement via a data-modifying CTE (INSERT
+  into chat_messages + UPDATE chat_rooms, atomic, no extra round-trip).
+  ArchiveExpired archives when `last_activity_at` is older than ROOM_TTL, so an
+  actively-used room is never severed mid-conversation. Optional absolute cap
+  `ROOM_MAX_AGE` (env, 0=disabled) also archives rooms older than N from
+  creation regardless of activity, guarding against zombie rooms held open by a
+  stuck poller. System notice reworded to "room auto-archived after inactivity".
 - 2026-06-12 - **Poll/Log paginated (issue #1).** Poll caps the raw fetch at
   `MAX_POLL_BATCH` via SQL LIMIT (before filterVisible) and returns `has_more =
   (rows == cap)`. has_more is derived from `len == cap` rather than fetching

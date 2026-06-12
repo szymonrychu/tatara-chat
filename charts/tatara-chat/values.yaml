@@ -12,6 +12,7 @@ httpAddr: ":8080"
 oidcIssuer: "https://auth.szymonrichert.pl/realms/master"
 oidcAudience: "tatara-chat"
 roomTtl: "24h"
+roomMaxAge: "0"
 sweepInterval: "5m"
 maxPollBatch: 500
 logLimitDefault: 500

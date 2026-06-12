@@ -9,8 +9,16 @@ import (
 //go:embed migrations/0001_chat.sql
 var migration0001 string
 
+//go:embed migrations/0002_last_activity.sql
+var migration0002 string
+
 // Migrate applies the chat schema to db, creating tables if they do not exist.
+// Each migration is idempotent, so Migrate is safe to run on every startup.
 func Migrate(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, migration0001)
-	return err
+	for _, m := range []string{migration0001, migration0002} {
+		if _, err := db.ExecContext(ctx, m); err != nil {
+			return err
+		}
+	}
+	return nil
 }

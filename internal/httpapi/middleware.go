@@ -8,8 +8,21 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+// routePattern returns the chi-matched templated route (e.g. "/rooms/{id}/messages")
+// for the request, or "unmatched" when no route matched. Using the templated
+// pattern instead of the concrete path keeps metric label cardinality bounded.
+func routePattern(r *http.Request) string {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if p := rctx.RoutePattern(); p != "" {
+			return p
+		}
+	}
+	return "unmatched"
+}
 
 type ctxKey int
 
@@ -69,6 +82,7 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 			logger.Info("http",
 				"request_id", RequestIDFromContext(r.Context()),
 				"route", r.URL.Path,
+				"route_pattern", routePattern(r),
 				"method", r.Method,
 				"status", rec.status,
 				"duration_ms", time.Since(start).Milliseconds(),
@@ -113,7 +127,8 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(rec, r)
-		m.reqTotal.WithLabelValues(r.URL.Path, r.Method, http.StatusText(rec.status)).Inc()
-		m.reqDur.WithLabelValues(r.URL.Path).Observe(time.Since(start).Seconds())
+		route := routePattern(r)
+		m.reqTotal.WithLabelValues(route, r.Method, http.StatusText(rec.status)).Inc()
+		m.reqDur.WithLabelValues(route).Observe(time.Since(start).Seconds())
 	})
 }

@@ -16,6 +16,7 @@ type config struct {
 	RoomTTL         time.Duration
 	SweepInterval   time.Duration
 	MaxPollBatch    int64
+	MaxMessageBytes int64
 	LogLimitDefault int64
 	LogLimitMax     int64
 	LogLevel        string
@@ -66,6 +67,10 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	maxMessageBytes, err := envIntOr("MAX_MESSAGE_BYTES", 256*1024)
+	if err != nil {
+		return config{}, err
+	}
 	logLimitDefault, err := envIntOr("LOG_LIMIT_DEFAULT", 500)
 	if err != nil {
 		return config{}, err
@@ -82,6 +87,7 @@ func loadConfig(args []string) (config, error) {
 		RoomTTL:         ttl,
 		SweepInterval:   sweep,
 		MaxPollBatch:    maxPollBatch,
+		MaxMessageBytes: maxMessageBytes,
 		LogLimitDefault: logLimitDefault,
 		LogLimitMax:     logLimitMax,
 		LogLevel:        envOr("LOG_LEVEL", "info"),
@@ -96,6 +102,7 @@ func loadConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room auto-archive age")
 	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", cfg.SweepInterval, "TTL sweep interval")
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
+	fs.Int64Var(&cfg.MaxMessageBytes, "max-message-bytes", cfg.MaxMessageBytes, "Max message body size in bytes")
 	fs.Int64Var(&cfg.LogLimitDefault, "log-limit-default", cfg.LogLimitDefault, "Default /log page size")
 	fs.Int64Var(&cfg.LogLimitMax, "log-limit-max", cfg.LogLimitMax, "Max /log page size")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug|info|warn|error)")
@@ -118,6 +125,9 @@ func (c config) validate() error {
 	}
 	if c.MaxPollBatch <= 0 {
 		return fmt.Errorf("max-poll-batch must be > 0")
+	}
+	if c.MaxMessageBytes <= 0 {
+		return fmt.Errorf("max-message-bytes must be > 0")
 	}
 	if c.LogLimitDefault <= 0 {
 		return fmt.Errorf("log-limit-default must be > 0")

@@ -53,7 +53,10 @@ page.
 
 Roles: `orchestrator|implementer|reviewer|human` (default `implementer`).
 Kinds: `message|system` (default `message`). Writes to an archived room
-return `409`.
+return `409`. Request bodies are capped: a message body over
+`MAX_MESSAGE_BYTES` returns `400`, and any write body past that cap (plus a
+small envelope allowance) is rejected with `413` before it is buffered. Room
+and participant names are capped at 256 bytes.
 
 Operator endpoints `/healthz`, `/readyz`, `/metrics` are served on the same
 port and are NOT exposed via ingress.
@@ -77,6 +80,7 @@ All via env (the chart maps camelCase values to these):
 | `ROOM_TTL` | `24h` | auto-archive age (from room creation) |
 | `SWEEP_INTERVAL` | `5m` | TTL sweep cadence |
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
+| `MAX_MESSAGE_BYTES` | `262144` | max message body size; larger requests get a 4xx |
 | `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |
 | `LOG_LIMIT_MAX` | `1000` | hard cap on a `/log` page size |
 | `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |

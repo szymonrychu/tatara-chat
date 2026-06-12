@@ -15,6 +15,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.Equal(t, 24*time.Hour, cfg.RoomTTL)
 	require.Equal(t, 5*time.Minute, cfg.SweepInterval)
 	require.Equal(t, int64(500), cfg.MaxPollBatch)
+	require.Equal(t, int64(256*1024), cfg.MaxMessageBytes)
 	require.Equal(t, int64(500), cfg.LogLimitDefault)
 	require.Equal(t, int64(1000), cfg.LogLimitMax)
 }

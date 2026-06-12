@@ -2,7 +2,6 @@ package chat
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -33,12 +32,22 @@ var (
 
 // Handler serves the chat API.
 type Handler struct {
-	store   chatStore
-	metrics *Metrics
+	store        chatStore
+	metrics      *Metrics
+	maxMsgBytes  int64
+	maxBodyBytes int64
 }
 
-// NewHandler creates a chat Handler.
-func NewHandler(s chatStore, m *Metrics) *Handler { return &Handler{store: s, metrics: m} }
+// NewHandler creates a chat Handler. maxMessageBytes caps a message body; the
+// whole request body is capped slightly higher to fit the JSON envelope.
+func NewHandler(s chatStore, m *Metrics, maxMessageBytes int64) *Handler {
+	return &Handler{
+		store:        s,
+		metrics:      m,
+		maxMsgBytes:  maxMessageBytes,
+		maxBodyBytes: maxMessageBytes + bodyEnvelopeHeadroom,
+	}
+}
 
 // Routes registers chat routes on r.
 func (h *Handler) Routes(r chi.Router) {
@@ -72,17 +81,24 @@ type createRoomReq struct {
 
 func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 	var req createRoomReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with a name field")
+	if !decodeJSON(w, r, h.maxBodyBytes, &req, "send JSON with a name field") {
 		return
 	}
 	if req.Name == "" {
 		WriteError(w, http.StatusBadRequest, "name is required", "name", "name the room after the implementation stream")
 		return
 	}
+	if len(req.Name) > maxNameBytes {
+		WriteError(w, http.StatusBadRequest, "name is too long", "name", "keep the name under 256 bytes")
+		return
+	}
 	createdBy := req.CreatedBy
 	if createdBy == "" {
 		createdBy = "orchestrator"
+	}
+	if len(createdBy) > maxNameBytes {
+		WriteError(w, http.StatusBadRequest, "created_by is too long", "created_by", "keep created_by under 256 bytes")
+		return
 	}
 	rm, err := h.store.CreateRoom(r.Context(), req.Name, createdBy)
 	if err != nil {
@@ -164,12 +180,15 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req addParticipantReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with name and role")
+	if !decodeJSON(w, r, h.maxBodyBytes, &req, "send JSON with name and role") {
 		return
 	}
 	if req.Name == "" {
 		WriteError(w, http.StatusBadRequest, "name is required", "name", "give the participant a display name")
+		return
+	}
+	if len(req.Name) > maxNameBytes {
+		WriteError(w, http.StatusBadRequest, "name is too long", "name", "keep the name under 256 bytes")
 		return
 	}
 	role := req.Role
@@ -250,8 +269,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req sendMessageReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with participant_id and body")
+	if !decodeJSON(w, r, h.maxBodyBytes, &req, "send JSON with participant_id and body") {
 		return
 	}
 	if _, err := uuid.Parse(req.ParticipantID); err != nil {
@@ -260,6 +278,10 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Body == "" {
 		WriteError(w, http.StatusBadRequest, "body is required", "body", "provide message text")
+		return
+	}
+	if int64(len(req.Body)) > h.maxMsgBytes {
+		WriteError(w, http.StatusBadRequest, "message body too large", "body", "shorten the message")
 		return
 	}
 	kind := req.Kind

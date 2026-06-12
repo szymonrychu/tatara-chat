@@ -115,8 +115,11 @@ func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Me
 	return nil, 0, nil
 }
 
+// testMaxMessageBytes is a small message cap so over-limit tests stay readable.
+const testMaxMessageBytes = 1024
+
 func newTestRouter(f *fakeStore) http.Handler {
-	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()))
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), testMaxMessageBytes)
 	r := chi.NewRouter()
 	r.Route("/", h.Routes)
 	return r
@@ -172,6 +175,34 @@ func TestSendMessage(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+func TestSendMessageRejectsOversizedBody(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := `{"participant_id":"` + p.ID + `","body":"` + strings.Repeat("x", testMaxMessageBytes+1) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "message body too large")
+}
+
+func TestSendMessageRejectsOverLimitRequest(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	// Body far past the reader cap (message cap + envelope headroom): the
+	// MaxBytesReader trips before the JSON is fully buffered, yielding a 413.
+	huge := strings.Repeat("x", testMaxMessageBytes+8192)
+	body := `{"participant_id":"` + p.ID + `","body":"` + huge + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
 }
 
 func TestSendMessageArchived(t *testing.T) {

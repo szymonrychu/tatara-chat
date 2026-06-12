@@ -98,7 +98,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		LogLimitDefault: cfg.LogLimitDefault,
 		LogLimitMax:     cfg.LogLimitMax,
 	})
-	handler := chat.NewHandler(store, metrics)
+	handler := chat.NewHandler(store, metrics, cfg.MaxMessageBytes)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	sweeper := chat.NewSweeper(store, cfg.RoomTTL, cfg.SweepInterval, logger, metrics)

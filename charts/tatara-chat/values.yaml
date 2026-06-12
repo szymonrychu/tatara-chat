@@ -14,6 +14,7 @@ oidcAudience: "tatara-chat"
 roomTtl: "24h"
 sweepInterval: "5m"
 maxPollBatch: 500
+maxMessageBytes: 262144
 logLimitDefault: 500
 logLimitMax: 1000
 logLevel: "info"

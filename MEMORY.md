@@ -5,6 +5,17 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-12 - **Request body limits (issue #4).** All write handlers wrap
+  `r.Body` in `http.MaxBytesReader` via the shared `decodeJSON` helper, capped at
+  `MAX_MESSAGE_BYTES` (default 256 KiB) plus a 4 KiB envelope headroom for the
+  surrounding JSON. Over-limit reader trips return `413`; an explicit
+  `len(body) > MAX_MESSAGE_BYTES` check returns `400` with the standard envelope;
+  names/`created_by` capped at 256 bytes. Two-tier (reader cap > message cap) so
+  a body exactly at the cap is not rejected by the reader. Skipped the optional
+  DB-level `CHECK (length(body) <= N)`: the app cap is configurable while a DB
+  CHECK is fixed, so the two could conflict (raising `MAX_MESSAGE_BYTES` above the
+  DB ceiling would make valid messages fail at insert) - the app-level cap is the
+  real defense and avoids that foot-gun plus an idempotent-ALTER migration.
 - 2026-06-12 - **Poll/Log paginated (issue #1).** Poll caps the raw fetch at
   `MAX_POLL_BATCH` via SQL LIMIT (before filterVisible) and returns `has_more =
   (rows == cap)`. has_more is derived from `len == cap` rather than fetching

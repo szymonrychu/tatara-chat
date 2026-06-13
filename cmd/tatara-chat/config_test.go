@@ -15,6 +15,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.Equal(t, 24*time.Hour, cfg.RoomTTL)
 	require.Equal(t, time.Duration(0), cfg.RoomMaxAge)
 	require.Equal(t, 5*time.Minute, cfg.SweepInterval)
+	require.Equal(t, 30*time.Second, cfg.MaxPollWait)
+	require.Equal(t, time.Second, cfg.PollWaitInterval)
 	require.Equal(t, int64(500), cfg.MaxPollBatch)
 	require.Equal(t, int64(500), cfg.LogLimitDefault)
 	require.Equal(t, int64(1000), cfg.LogLimitMax)
@@ -38,6 +40,22 @@ func TestValidateRejectsBadLimits(t *testing.T) {
 	cfg.PGDSN = "postgres://x"
 	cfg.MaxNameLen = 0
 	require.Error(t, cfg.validate())
+
+	cfg, _ = loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	cfg.PollWaitInterval = 0
+	require.Error(t, cfg.validate())
+
+	cfg, _ = loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	cfg.MaxPollWait = time.Second
+	cfg.PollWaitInterval = 2 * time.Second
+	require.Error(t, cfg.validate())
+
+	cfg, _ = loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	cfg.MaxPollWait = 0 // long-poll disabled is valid
+	require.NoError(t, cfg.validate())
 }
 
 func TestValidateRequiresDSN(t *testing.T) {

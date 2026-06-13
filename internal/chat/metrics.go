@@ -8,6 +8,7 @@ type Metrics struct {
 	Participants *prometheus.CounterVec // op: join|leave
 	Messages     *prometheus.CounterVec // kind x scope (global|dm)
 	Polls        prometheus.Counter
+	Waits        *prometheus.CounterVec // long-poll outcome: immediate|hit|timeout|cancel
 	ActiveRooms  prometheus.Gauge
 }
 
@@ -22,9 +23,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "chat_messages_total", Help: "Chat messages by kind and scope."}, []string{"kind", "scope"}),
 		Polls: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "chat_polls_total", Help: "Chat poll requests."}),
+		Waits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "chat_poll_waits_total", Help: "Long-poll waits by outcome."}, []string{"outcome"}),
 		ActiveRooms: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "chat_active_rooms", Help: "Active chat rooms (sampled by the sweeper)."}),
 	}
-	reg.MustRegister(m.Rooms, m.Participants, m.Messages, m.Polls, m.ActiveRooms)
+	reg.MustRegister(m.Rooms, m.Participants, m.Messages, m.Polls, m.Waits, m.ActiveRooms)
 	return m
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -51,16 +52,33 @@ func DefaultWriteLimits() WriteLimits {
 	return WriteLimits{MaxMessageBytes: 16384, MaxNameLen: 256}
 }
 
+// LongPollLimits bounds the optional blocking (long-poll) behavior of the
+// message poll endpoint. MaxWait caps how long a single ?wait request may block
+// before returning an empty page; 0 disables long-poll, so a ?wait is clamped
+// to an ordinary non-blocking poll. Interval is how often the handler re-polls
+// the store while waiting (the latency vs database-load trade-off); it must be
+// > 0 whenever MaxWait > 0.
+type LongPollLimits struct {
+	MaxWait  time.Duration
+	Interval time.Duration
+}
+
+// DefaultLongPollLimits returns the long-poll bounds used when none are configured.
+func DefaultLongPollLimits() LongPollLimits {
+	return LongPollLimits{MaxWait: 30 * time.Second, Interval: time.Second}
+}
+
 // Handler serves the chat API.
 type Handler struct {
-	store   chatStore
-	metrics *Metrics
-	limits  WriteLimits
+	store    chatStore
+	metrics  *Metrics
+	limits   WriteLimits
+	longPoll LongPollLimits
 }
 
 // NewHandler creates a chat Handler.
-func NewHandler(s chatStore, m *Metrics, limits WriteLimits) *Handler {
-	return &Handler{store: s, metrics: m, limits: limits}
+func NewHandler(s chatStore, m *Metrics, limits WriteLimits, longPoll LongPollLimits) *Handler {
+	return &Handler{store: s, metrics: m, limits: limits, longPoll: longPoll}
 }
 
 // limitBody wraps the request body so a payload larger than max bytes is
@@ -358,7 +376,11 @@ func (h *Handler) pollMessages(w http.ResponseWriter, r *http.Request) {
 			"provide ?participant=<your participant id>")
 		return
 	}
-	msgs, status, hasMore, err := h.store.Poll(r.Context(), id, participant)
+	wait, ok := h.pollWait(w, r)
+	if !ok {
+		return
+	}
+	msgs, status, hasMore, err := h.pollWithWait(r.Context(), id, participant, wait)
 	if errors.Is(err, ErrNotFound) {
 		WriteError(w, http.StatusNotFound, "room or participant not found", "participant", "join the room before polling")
 		return
@@ -372,6 +394,68 @@ func (h *Handler) pollMessages(w http.ResponseWriter, r *http.Request) {
 		msgs = []Message{}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "room_status": status, "has_more": hasMore})
+}
+
+// pollWait reads the optional ?wait long-poll duration. Absent or empty yields
+// 0, a single non-blocking poll (the historical behavior). A malformed or
+// negative value writes a 400 and returns ok=false. A value above the
+// configured MaxWait is silently clamped to it.
+func (h *Handler) pollWait(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	v := r.URL.Query().Get("wait")
+	if v == "" {
+		return 0, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		WriteError(w, http.StatusBadRequest, "invalid wait parameter", "wait",
+			"wait must be a non-negative Go duration like 30s")
+		return 0, false
+	}
+	if d > h.longPoll.MaxWait {
+		d = h.longPoll.MaxWait
+	}
+	return d, true
+}
+
+// pollWithWait performs one immediate poll and, when wait > 0 and that poll
+// found nothing, keeps re-polling at the configured interval until a message
+// arrives, the wait elapses, or the client disconnects. Each re-poll is an
+// independent store call that holds no database connection between ticks; an
+// empty poll never advances the cursor, so re-polling is loss-free. A timed-out
+// or cancelled wait returns an empty page, identical to a non-blocking poll.
+func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, wait time.Duration) ([]Message, string, bool, error) {
+	msgs, status, hasMore, err := h.store.Poll(ctx, roomID, participant)
+	if err != nil || wait <= 0 {
+		return msgs, status, hasMore, err
+	}
+	if len(msgs) > 0 {
+		h.metrics.Waits.WithLabelValues("immediate").Inc()
+		return msgs, status, hasMore, nil
+	}
+
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(h.longPoll.Interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			h.metrics.Waits.WithLabelValues("cancel").Inc()
+			return msgs, status, hasMore, nil
+		case <-deadline.C:
+			h.metrics.Waits.WithLabelValues("timeout").Inc()
+			return msgs, status, hasMore, nil
+		case <-ticker.C:
+			msgs, status, hasMore, err = h.store.Poll(ctx, roomID, participant)
+			if err != nil {
+				return nil, "", false, err
+			}
+			if len(msgs) > 0 {
+				h.metrics.Waits.WithLabelValues("hit").Inc()
+				return msgs, status, hasMore, nil
+			}
+		}
+	}
 }
 
 func (h *Handler) log(w http.ResponseWriter, r *http.Request) {

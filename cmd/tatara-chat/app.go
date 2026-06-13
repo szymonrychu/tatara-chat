@@ -101,6 +101,9 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 	handler := chat.NewHandler(store, metrics, chat.WriteLimits{
 		MaxMessageBytes: cfg.MaxMessageBytes,
 		MaxNameLen:      cfg.MaxNameLen,
+	}, chat.LongPollLimits{
+		MaxWait:  cfg.MaxPollWait,
+		Interval: cfg.PollWaitInterval,
 	})
 
 	sweepCtx, cancel := context.WithCancel(context.Background())

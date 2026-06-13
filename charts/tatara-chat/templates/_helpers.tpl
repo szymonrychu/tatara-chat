@@ -72,6 +72,8 @@ OIDC_AUDIENCE: {{ .Values.oidcAudience | quote }}
 ROOM_TTL: {{ .Values.roomTtl | quote }}
 ROOM_MAX_AGE: {{ .Values.roomMaxAge | quote }}
 SWEEP_INTERVAL: {{ .Values.sweepInterval | quote }}
+MAX_POLL_WAIT: {{ .Values.maxPollWait | quote }}
+POLL_WAIT_INTERVAL: {{ .Values.pollWaitInterval | quote }}
 MAX_POLL_BATCH: {{ .Values.maxPollBatch | quote }}
 LOG_LIMIT_DEFAULT: {{ .Values.logLimitDefault | quote }}
 LOG_LIMIT_MAX: {{ .Values.logLimitMax | quote }}

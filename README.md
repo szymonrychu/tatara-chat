@@ -39,7 +39,7 @@ POST   /rooms/{id}/participants         {name, role}                 -> 201 {id,
 GET    /rooms/{id}/participants                                      -> {participants,count}
 DELETE /rooms/{id}/participants/{participantId}                      -> 204
 POST   /rooms/{id}/messages             {participant_id, target?, kind?, body} -> 201 {message}
-GET    /rooms/{id}/messages?participant={uuid}  (poll, advances cursor) -> {messages,count,room_status,has_more}
+GET    /rooms/{id}/messages?participant={uuid}[&wait={dur}]  (poll, advances cursor) -> {messages,count,room_status,has_more}
 GET    /rooms/{id}/log?after={id}&limit={n}                          -> {messages,count,next}
 ```
 
@@ -50,6 +50,15 @@ duplication). `/log` returns at most `limit` messages (default
 `LOG_LIMIT_DEFAULT`, capped at `LOG_LIMIT_MAX`) with id greater than `after`;
 `next` is the id to pass as the following page's `after`, or `0` on the last
 page.
+
+A poll optionally long-polls: `?wait={dur}` (a Go duration like `30s`) blocks
+the request until a visible message arrives, then returns it. When no message
+arrives within the wait the request returns an empty page (`200`), exactly like
+an ordinary poll, so the caller just polls again. `wait` is clamped to
+`MAX_POLL_WAIT`; while blocking the server re-polls every `POLL_WAIT_INTERVAL`.
+Omitting `wait` (or `MAX_POLL_WAIT=0`) keeps the historical non-blocking
+behavior. Empty polls never advance the cursor, so a long-poll that times out
+loses nothing.
 
 Writes are bounded too. A message `body` over `MAX_MESSAGE_BYTES`, or a room
 or participant `name` over `MAX_NAME_LEN`, is rejected with `400` and not
@@ -82,6 +91,8 @@ All via env (the chart maps camelCase values to these):
 | `ROOM_TTL` | `24h` | idle timeout; a room is auto-archived this long after its last message |
 | `ROOM_MAX_AGE` | `0` | absolute age cap from creation, regardless of activity; `0` disables |
 | `SWEEP_INTERVAL` | `5m` | TTL sweep cadence |
+| `MAX_POLL_WAIT` | `30s` | max blocking wait a poll `?wait` may request; `0` disables long-poll |
+| `POLL_WAIT_INTERVAL` | `1s` | re-poll cadence while a `?wait` poll blocks |
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
 | `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |
 | `LOG_LIMIT_MAX` | `1000` | hard cap on a `/log` page size |

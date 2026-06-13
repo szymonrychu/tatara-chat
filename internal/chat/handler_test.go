@@ -21,6 +21,10 @@ import (
 type fakeStore struct {
 	rooms map[string]chat.Room
 	parts map[string]chat.Participant
+	// pollCalls counts Poll invocations; deliverAt, when > 0, makes Poll
+	// return one message on the deliverAt-th call onward (drives long-poll tests).
+	pollCalls int
+	deliverAt int
 }
 
 func newFake() *fakeStore {
@@ -106,6 +110,10 @@ func (f *fakeStore) Poll(_ context.Context, roomID, id string) ([]chat.Message, 
 	if _, ok := f.parts[id]; !ok {
 		return nil, "", false, chat.ErrNotFound
 	}
+	f.pollCalls++
+	if f.deliverAt > 0 && f.pollCalls >= f.deliverAt {
+		return []chat.Message{{ID: int64(f.pollCalls), RoomID: roomID, Kind: "message", Body: "hi"}}, r.Status, false, nil
+	}
 	return nil, r.Status, false, nil
 }
 func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Message, int64, error) {
@@ -116,7 +124,9 @@ func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Me
 }
 
 func newTestRouter(f *fakeStore) http.Handler {
-	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits())
+	// Fast long-poll bounds so blocking-wait tests resolve in milliseconds.
+	lp := chat.LongPollLimits{MaxWait: 200 * time.Millisecond, Interval: 5 * time.Millisecond}
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp)
 	r := chi.NewRouter()
 	r.Route("/", h.Routes)
 	return r
@@ -334,6 +344,48 @@ func TestPollReportsHasMore(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"has_more"`)
+}
+
+func TestPollLongPollTimeout(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	// wait=5s is clamped to the router's 200ms MaxWait; with no messages the
+	// request returns an empty page once the wait elapses.
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=5s", nil)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"count":0`)
+	require.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestPollLongPollDelivers(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	f.deliverAt = 3 // empty on the first two polls, a message on the third
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=5s", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"count":1`)
+	require.Contains(t, w.Body.String(), `"body":"hi"`)
+}
+
+func TestPollRejectsBadWait(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=abc", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "invalid wait parameter")
 }
 
 func TestLogReturnsNext(t *testing.T) {

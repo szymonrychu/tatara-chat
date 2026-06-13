@@ -10,27 +10,31 @@ import (
 // sweepStore is the persistence surface the sweeper needs.
 type sweepStore interface {
 	ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (int, error)
+	PurgeArchived(ctx context.Context, retention time.Duration) (int, error)
 	CountActiveRooms(ctx context.Context) (int, error)
 }
 
-// Sweeper periodically archives idle rooms (and rooms past maxAge, when set).
+// Sweeper periodically archives idle rooms (and rooms past maxAge, when set),
+// then purges archived rooms older than retention to bound DB growth.
 type Sweeper struct {
-	store    sweepStore
-	ttl      time.Duration
-	maxAge   time.Duration
-	interval time.Duration
-	log      *slog.Logger
-	metrics  *Metrics
-	wg       sync.WaitGroup
+	store     sweepStore
+	ttl       time.Duration
+	maxAge    time.Duration
+	retention time.Duration
+	interval  time.Duration
+	log       *slog.Logger
+	metrics   *Metrics
+	wg        sync.WaitGroup
 }
 
-// NewSweeper creates a Sweeper. maxAge <= 0 disables the absolute age cap. A
-// nil logger falls back to slog.Default.
-func NewSweeper(s sweepStore, ttl, maxAge, interval time.Duration, log *slog.Logger, m *Metrics) *Sweeper {
+// NewSweeper creates a Sweeper. maxAge <= 0 disables the absolute age cap;
+// retention <= 0 disables purging archived rooms. A nil logger falls back to
+// slog.Default.
+func NewSweeper(s sweepStore, ttl, maxAge, retention, interval time.Duration, log *slog.Logger, m *Metrics) *Sweeper {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Sweeper{store: s, ttl: ttl, maxAge: maxAge, interval: interval, log: log, metrics: m}
+	return &Sweeper{store: s, ttl: ttl, maxAge: maxAge, retention: retention, interval: interval, log: log, metrics: m}
 }
 
 // Start runs the sweep loop until ctx is cancelled.
@@ -54,6 +58,14 @@ func (s *Sweeper) Start(ctx context.Context) {
 					s.log.InfoContext(ctx, "chat: ttl sweep", "archived", n)
 					if s.metrics != nil {
 						s.metrics.Rooms.WithLabelValues("ttl_archived").Add(float64(n))
+					}
+				}
+				if p, err := s.store.PurgeArchived(ctx, s.retention); err != nil {
+					s.log.WarnContext(ctx, "chat: purge sweep failed", "error", err)
+				} else if p > 0 {
+					s.log.InfoContext(ctx, "chat: purge sweep", "purged", p)
+					if s.metrics != nil {
+						s.metrics.Rooms.WithLabelValues("purged").Add(float64(p))
 					}
 				}
 				if s.metrics != nil {

@@ -71,6 +71,7 @@ OIDC_ISSUER: {{ .Values.oidcIssuer | quote }}
 OIDC_AUDIENCE: {{ .Values.oidcAudience | quote }}
 ROOM_TTL: {{ .Values.roomTtl | quote }}
 ROOM_MAX_AGE: {{ .Values.roomMaxAge | quote }}
+ROOM_RETENTION: {{ .Values.roomRetention | quote }}
 SWEEP_INTERVAL: {{ .Values.sweepInterval | quote }}
 MAX_POLL_WAIT: {{ .Values.maxPollWait | quote }}
 POLL_WAIT_INTERVAL: {{ .Values.pollWaitInterval | quote }}

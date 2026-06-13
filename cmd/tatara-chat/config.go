@@ -15,6 +15,7 @@ type config struct {
 	OIDCAudience     string
 	RoomTTL          time.Duration
 	RoomMaxAge       time.Duration
+	RoomRetention    time.Duration
 	SweepInterval    time.Duration
 	MaxPollWait      time.Duration
 	PollWaitInterval time.Duration
@@ -67,6 +68,10 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	retention, err := envDurOr("ROOM_RETENTION", 720*time.Hour)
+	if err != nil {
+		return config{}, err
+	}
 	sweep, err := envDurOr("SWEEP_INTERVAL", 5*time.Minute)
 	if err != nil {
 		return config{}, err
@@ -106,6 +111,7 @@ func loadConfig(args []string) (config, error) {
 		OIDCAudience:     envOr("OIDC_AUDIENCE", "tatara-chat"),
 		RoomTTL:          ttl,
 		RoomMaxAge:       maxAge,
+		RoomRetention:    retention,
 		SweepInterval:    sweep,
 		MaxPollWait:      maxPollWait,
 		PollWaitInterval: pollWaitInterval,
@@ -125,7 +131,8 @@ func loadConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.OIDCAudience, "oidc-audience", cfg.OIDCAudience, "OIDC audience")
 	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room idle timeout before auto-archive")
 	fs.DurationVar(&cfg.RoomMaxAge, "room-max-age", cfg.RoomMaxAge, "Absolute room age cap before auto-archive (0 disables)")
-	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", cfg.SweepInterval, "TTL sweep interval")
+	fs.DurationVar(&cfg.RoomRetention, "room-retention", cfg.RoomRetention, "Archived-room retention before permanent purge (0 disables)")
+	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", cfg.SweepInterval, "TTL sweep and archived-room purge interval")
 	fs.DurationVar(&cfg.MaxPollWait, "max-poll-wait", cfg.MaxPollWait, "Max long-poll blocking wait per request (0 disables long-poll)")
 	fs.DurationVar(&cfg.PollWaitInterval, "poll-wait-interval", cfg.PollWaitInterval, "Re-poll interval while a long-poll request blocks")
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
@@ -150,6 +157,9 @@ func (c config) validate() error {
 	}
 	if c.RoomMaxAge < 0 {
 		return fmt.Errorf("room-max-age must be >= 0")
+	}
+	if c.RoomRetention < 0 {
+		return fmt.Errorf("room-retention must be >= 0")
 	}
 	if c.SweepInterval <= 0 {
 		return fmt.Errorf("sweep-interval must be > 0")

@@ -53,6 +53,15 @@ Format: `YYYY-MM-DD - decision/finding`
   `ROOM_MAX_AGE` (env, 0=disabled) also archives rooms older than N from
   creation regardless of activity, guarding against zombie rooms held open by a
   stuck poller. System notice reworded to "room auto-archived after inactivity".
+- 2026-06-13 - **Archived rooms purged after retention (issue #19).** Same
+  sweeper tick that archives also hard-deletes archived rooms whose
+  `last_activity_at` is older than `ROOM_RETENTION` (env, default 720h/30d,
+  0=disabled), bounding unbounded DB growth. Keyed on `last_activity_at`, not a
+  new `archived_at` column: an archived room never gets new activity so that
+  column is already frozen at "archived around then", and the existing
+  `(status, last_activity_at)` index serves the DELETE predicate. ON DELETE
+  CASCADE drops the room's messages and participants. Default is non-zero so
+  growth is bounded out of the box; raise or set 0 to keep history longer.
 - 2026-06-12 - **Poll/Log paginated (issue #1).** Poll caps the raw fetch at
   `MAX_POLL_BATCH` via SQL LIMIT (before filterVisible) and returns `has_more =
   (rows == cap)`. has_more is derived from `len == cap` rather than fetching

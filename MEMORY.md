@@ -5,6 +5,19 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-13 - **NetworkPolicy is opt-in and port-based, not selector-based
+  (issue #7).** `networkPolicy.enabled` (default false) so no live deploy breaks
+  until the operator enables and verifies. Rules are port-only, no
+  namespace/pod selectors, to stay cluster-agnostic: ingress allows just the
+  `http` named container port from any source (the ingress controller and
+  Prometheus namespaces are cluster-specific); egress is restricted to DNS
+  (53 udp/tcp), Postgres (5432), and HTTPS (443, for the OIDC issuer). No lists
+  in values.yaml (rule 6): the rule set is fixed in the template, only the
+  toggle is configurable. Known gap (rule 4): an in-cluster OTLP collector on a
+  non-443 port would be blocked by the egress rules; `otlpEndpoint` defaults
+  empty so this is inert, but enabling the policy alongside a plaintext OTLP
+  endpoint needs an extra egress port. Postgres port hardcoded 5432 (cnpg
+  default).
 - 2026-06-13 - **Long-poll is handler-side re-polling, not LISTEN/NOTIFY (issue
   #17).** `GET /rooms/{id}/messages` takes optional `?wait={dur}`; when the
   immediate poll is empty the handler re-polls `store.Poll` every

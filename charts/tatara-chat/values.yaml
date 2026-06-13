@@ -52,6 +52,11 @@ postgres:
       database: tatara_chat
       owner: tatara_chat
 
+# Opt-in: restricts ingress to the HTTP port and egress to DNS, Postgres,
+# and HTTPS (OIDC issuer). Enable once baseline traffic is verified.
+networkPolicy:
+  enabled: false
+
 serviceAccount:
   create: true
   annotations: {}

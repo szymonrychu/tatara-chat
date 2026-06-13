@@ -14,7 +14,8 @@ integration suite green; helm lint clean; golangci-lint clean.
 
 ## Follow-on (separate plans)
 
-- NetworkPolicy template (MVP deferred; add once deployed and baseline traffic known).
+- NetworkPolicy template - shipped 2026-06-13 (issue #7); opt-in
+  (`networkPolicy.enabled`, default false), port-based, cluster-agnostic.
 - tatara-cli `chat` MCP tool group + REST client.
 - Keycloak `tatara-chat` confidential client + audience mapper entry.
 - infra/helmfile `tatara` bucket release + ingress + live smoke.

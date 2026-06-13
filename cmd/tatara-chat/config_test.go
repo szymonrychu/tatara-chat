@@ -14,6 +14,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.Equal(t, "tatara-chat", cfg.OIDCAudience)
 	require.Equal(t, 24*time.Hour, cfg.RoomTTL)
 	require.Equal(t, time.Duration(0), cfg.RoomMaxAge)
+	require.Equal(t, 720*time.Hour, cfg.RoomRetention)
 	require.Equal(t, 5*time.Minute, cfg.SweepInterval)
 	require.Equal(t, 30*time.Second, cfg.MaxPollWait)
 	require.Equal(t, time.Second, cfg.PollWaitInterval)
@@ -55,6 +56,16 @@ func TestValidateRejectsBadLimits(t *testing.T) {
 	cfg, _ = loadConfig(nil)
 	cfg.PGDSN = "postgres://x"
 	cfg.MaxPollWait = 0 // long-poll disabled is valid
+	require.NoError(t, cfg.validate())
+
+	cfg, _ = loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	cfg.RoomRetention = -1
+	require.Error(t, cfg.validate())
+
+	cfg, _ = loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	cfg.RoomRetention = 0 // purge disabled is valid
 	require.NoError(t, cfg.validate())
 }
 

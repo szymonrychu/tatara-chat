@@ -90,7 +90,8 @@ All via env (the chart maps camelCase values to these):
 | `OIDC_AUDIENCE` | `tatara-chat` | required `aud` |
 | `ROOM_TTL` | `24h` | idle timeout; a room is auto-archived this long after its last message |
 | `ROOM_MAX_AGE` | `0` | absolute age cap from creation, regardless of activity; `0` disables |
-| `SWEEP_INTERVAL` | `5m` | TTL sweep cadence |
+| `ROOM_RETENTION` | `720h` | archived rooms idle this long are permanently purged (rows, messages, participants) to bound DB growth; `0` disables |
+| `SWEEP_INTERVAL` | `5m` | TTL sweep and purge cadence |
 | `MAX_POLL_WAIT` | `30s` | max blocking wait a poll `?wait` may request; `0` disables long-poll |
 | `POLL_WAIT_INTERVAL` | `1s` | re-poll cadence while a `?wait` poll blocks |
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |

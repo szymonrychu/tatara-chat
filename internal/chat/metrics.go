@@ -4,7 +4,7 @@ import "github.com/prometheus/client_golang/prometheus"
 
 // Metrics holds the chat domain counters/gauges.
 type Metrics struct {
-	Rooms        *prometheus.CounterVec // op: created|archived|ttl_archived
+	Rooms        *prometheus.CounterVec // op: created|archived|ttl_archived|purged
 	Participants *prometheus.CounterVec // op: join|leave
 	Messages     *prometheus.CounterVec // kind x scope (global|dm)
 	Polls        prometheus.Counter

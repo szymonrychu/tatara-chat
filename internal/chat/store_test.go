@@ -308,6 +308,55 @@ func TestArchiveExpiredMaxAgeCap(t *testing.T) {
 	require.Equal(t, "archived", got.Status)
 }
 
+// PurgeArchived hard-deletes archived rooms past the retention window and
+// leaves active or recently-archived rooms intact. Cascading deletes drop the
+// purged room's messages and participants.
+func TestPurgeArchived(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.DefaultLimits())
+
+	old, _ := s.CreateRoom(ctx, "old", "orchestrator")
+	a, _ := s.AddParticipant(ctx, old.ID, "a", "implementer")
+	_, err := s.AddMessage(ctx, old.ID, a.ID, nil, "message", "hi")
+	require.NoError(t, err)
+	require.NoError(t, s.ArchiveRoom(ctx, old.ID))
+
+	recent, _ := s.CreateRoom(ctx, "recent", "orchestrator")
+	require.NoError(t, s.ArchiveRoom(ctx, recent.ID))
+
+	active, _ := s.CreateRoom(ctx, "active", "orchestrator")
+
+	// Age "old" past the retention window; "recent" and "active" stay fresh.
+	_, err = db.Exec(`UPDATE chat_rooms SET last_activity_at = NOW() - INTERVAL '40 days' WHERE id = $1`, old.ID)
+	require.NoError(t, err)
+
+	// Disabled retention purges nothing.
+	n, err := s.PurgeArchived(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+
+	// 30-day retention purges only the aged archived room.
+	n, err = s.PurgeArchived(ctx, 30*24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	_, err = s.GetRoom(ctx, old.ID)
+	require.ErrorIs(t, err, chat.ErrNotFound)
+	gotRecent, err := s.GetRoom(ctx, recent.ID)
+	require.NoError(t, err)
+	require.Equal(t, "archived", gotRecent.Status)
+	gotActive, err := s.GetRoom(ctx, active.ID)
+	require.NoError(t, err)
+	require.Equal(t, "active", gotActive.Status)
+
+	// The purged room's messages went with it (cascade).
+	var msgs int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE room_id = $1`, old.ID).Scan(&msgs))
+	require.Equal(t, 0, msgs)
+}
+
 func TestConcurrentPollNoDup(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)

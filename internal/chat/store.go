@@ -352,6 +352,28 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (
 	return len(ids), nil
 }
 
+// PurgeArchived permanently deletes archived rooms whose last activity is
+// older than retention, bounding the unbounded growth of accumulated archived
+// rooms. Archived rooms never see new activity, so last_activity_at is a stable
+// proxy for "archived this long ago". ON DELETE CASCADE removes each room's
+// participants and messages. retention <= 0 disables purging. Returns the
+// number of rooms deleted. The (status, last_activity_at) index serves the
+// predicate.
+func (s *Store) PurgeArchived(ctx context.Context, retention time.Duration) (int, error) {
+	if retention <= 0 {
+		return 0, nil
+	}
+	tag, err := s.db.ExecContext(ctx, `
+		DELETE FROM chat_rooms
+		WHERE status = 'archived'
+		  AND last_activity_at < NOW() - make_interval(secs => $1)`, retention.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("purge archived: %w", err)
+	}
+	n, _ := tag.RowsAffected()
+	return int(n), nil
+}
+
 // CountActiveRooms returns the number of rooms currently in the active state.
 func (s *Store) CountActiveRooms(ctx context.Context) (int, error) {
 	var n int

@@ -19,11 +19,15 @@ func (f *fakeSweepStore) ArchiveExpired(_ context.Context, _, _ time.Duration) (
 	return 1, nil
 }
 
+func (f *fakeSweepStore) PurgeArchived(_ context.Context, _ time.Duration) (int, error) {
+	return 0, nil
+}
+
 func (f *fakeSweepStore) CountActiveRooms(_ context.Context) (int, error) { return 3, nil }
 
 func TestSweeperTicks(t *testing.T) {
 	f := &fakeSweepStore{}
-	sw := chat.NewSweeper(f, 24*time.Hour, 0, 20*time.Millisecond, nil, chat.NewMetrics(prometheus.NewRegistry()))
+	sw := chat.NewSweeper(f, 24*time.Hour, 0, 0, 20*time.Millisecond, nil, chat.NewMetrics(prometheus.NewRegistry()))
 	ctx, cancel := context.WithCancel(context.Background())
 	sw.Start(ctx)
 	require.Eventually(t, func() bool { return f.calls.Load() >= 2 }, time.Second, 5*time.Millisecond)

@@ -9,20 +9,22 @@ import (
 )
 
 type config struct {
-	HTTPAddr        string
-	PGDSN           string
-	OIDCIssuer      string
-	OIDCAudience    string
-	RoomTTL         time.Duration
-	RoomMaxAge      time.Duration
-	SweepInterval   time.Duration
-	MaxPollBatch    int64
-	LogLimitDefault int64
-	LogLimitMax     int64
-	MaxMessageBytes int64
-	MaxNameLen      int64
-	LogLevel        string
-	OTLPEndpoint    string
+	HTTPAddr         string
+	PGDSN            string
+	OIDCIssuer       string
+	OIDCAudience     string
+	RoomTTL          time.Duration
+	RoomMaxAge       time.Duration
+	SweepInterval    time.Duration
+	MaxPollWait      time.Duration
+	PollWaitInterval time.Duration
+	MaxPollBatch     int64
+	LogLimitDefault  int64
+	LogLimitMax      int64
+	MaxMessageBytes  int64
+	MaxNameLen       int64
+	LogLevel         string
+	OTLPEndpoint     string
 }
 
 func envOr(key, def string) string {
@@ -69,6 +71,14 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	maxPollWait, err := envDurOr("MAX_POLL_WAIT", 30*time.Second)
+	if err != nil {
+		return config{}, err
+	}
+	pollWaitInterval, err := envDurOr("POLL_WAIT_INTERVAL", time.Second)
+	if err != nil {
+		return config{}, err
+	}
 	maxPollBatch, err := envIntOr("MAX_POLL_BATCH", 500)
 	if err != nil {
 		return config{}, err
@@ -90,20 +100,22 @@ func loadConfig(args []string) (config, error) {
 		return config{}, err
 	}
 	cfg := config{
-		HTTPAddr:        envOr("HTTP_ADDR", ":8080"),
-		PGDSN:           envOr("PG_DSN", ""),
-		OIDCIssuer:      envOr("OIDC_ISSUER", "https://auth.szymonrichert.pl/realms/master"),
-		OIDCAudience:    envOr("OIDC_AUDIENCE", "tatara-chat"),
-		RoomTTL:         ttl,
-		RoomMaxAge:      maxAge,
-		SweepInterval:   sweep,
-		MaxPollBatch:    maxPollBatch,
-		LogLimitDefault: logLimitDefault,
-		LogLimitMax:     logLimitMax,
-		MaxMessageBytes: maxMessageBytes,
-		MaxNameLen:      maxNameLen,
-		LogLevel:        envOr("LOG_LEVEL", "info"),
-		OTLPEndpoint:    envOr("OTLP_ENDPOINT", ""),
+		HTTPAddr:         envOr("HTTP_ADDR", ":8080"),
+		PGDSN:            envOr("PG_DSN", ""),
+		OIDCIssuer:       envOr("OIDC_ISSUER", "https://auth.szymonrichert.pl/realms/master"),
+		OIDCAudience:     envOr("OIDC_AUDIENCE", "tatara-chat"),
+		RoomTTL:          ttl,
+		RoomMaxAge:       maxAge,
+		SweepInterval:    sweep,
+		MaxPollWait:      maxPollWait,
+		PollWaitInterval: pollWaitInterval,
+		MaxPollBatch:     maxPollBatch,
+		LogLimitDefault:  logLimitDefault,
+		LogLimitMax:      logLimitMax,
+		MaxMessageBytes:  maxMessageBytes,
+		MaxNameLen:       maxNameLen,
+		LogLevel:         envOr("LOG_LEVEL", "info"),
+		OTLPEndpoint:     envOr("OTLP_ENDPOINT", ""),
 	}
 
 	fs := flag.NewFlagSet("tatara-chat", flag.ContinueOnError)
@@ -114,6 +126,8 @@ func loadConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room idle timeout before auto-archive")
 	fs.DurationVar(&cfg.RoomMaxAge, "room-max-age", cfg.RoomMaxAge, "Absolute room age cap before auto-archive (0 disables)")
 	fs.DurationVar(&cfg.SweepInterval, "sweep-interval", cfg.SweepInterval, "TTL sweep interval")
+	fs.DurationVar(&cfg.MaxPollWait, "max-poll-wait", cfg.MaxPollWait, "Max long-poll blocking wait per request (0 disables long-poll)")
+	fs.DurationVar(&cfg.PollWaitInterval, "poll-wait-interval", cfg.PollWaitInterval, "Re-poll interval while a long-poll request blocks")
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
 	fs.Int64Var(&cfg.LogLimitDefault, "log-limit-default", cfg.LogLimitDefault, "Default /log page size")
 	fs.Int64Var(&cfg.LogLimitMax, "log-limit-max", cfg.LogLimitMax, "Max /log page size")
@@ -139,6 +153,15 @@ func (c config) validate() error {
 	}
 	if c.SweepInterval <= 0 {
 		return fmt.Errorf("sweep-interval must be > 0")
+	}
+	if c.MaxPollWait < 0 {
+		return fmt.Errorf("max-poll-wait must be >= 0")
+	}
+	if c.PollWaitInterval <= 0 {
+		return fmt.Errorf("poll-wait-interval must be > 0")
+	}
+	if c.MaxPollWait > 0 && c.PollWaitInterval > c.MaxPollWait {
+		return fmt.Errorf("poll-wait-interval must be <= max-poll-wait")
 	}
 	if c.MaxPollBatch <= 0 {
 		return fmt.Errorf("max-poll-batch must be > 0")

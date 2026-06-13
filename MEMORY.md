@@ -5,6 +5,21 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-13 - **Long-poll is handler-side re-polling, not LISTEN/NOTIFY (issue
+  #17).** `GET /rooms/{id}/messages` takes optional `?wait={dur}`; when the
+  immediate poll is empty the handler re-polls `store.Poll` every
+  `POLL_WAIT_INTERVAL` (1s) until a visible message arrives, the wait elapses,
+  or the request context is cancelled, then returns (possibly empty, still 200).
+  `wait` is clamped to `MAX_POLL_WAIT` (30s; `0` disables long-poll). Chose a
+  re-poll loop over Postgres LISTEN/NOTIFY: NOTIFY needs a dedicated pinned
+  connection that `database/sql` does not expose cleanly, far more complex for an
+  agent-chat traffic profile (KISS, rule 4). Between ticks no DB connection is
+  held and an empty poll never advances the cursor, so re-polling is loss-free.
+  Store.Poll is unchanged; the blocking loop lives in the Handler because it is
+  an HTTP concern (uses the request context for client-disconnect/shutdown).
+  Tradeoff: a blocking request can delay `http.Server.Shutdown` by up to
+  `MAX_POLL_WAIT`, within the 30s shutdown budget. New metric
+  `chat_poll_waits_total{outcome=immediate|hit|timeout|cancel}`.
 - 2026-06-13 - **Write inputs bounded app-side, not via DB CHECK (issue #15).**
   `MAX_MESSAGE_BYTES` (16384) caps message `body`; `MAX_NAME_LEN` (256) caps
   room/participant `name`. Enforced in the handler with explicit `len(s)` byte

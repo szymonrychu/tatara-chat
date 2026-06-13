@@ -19,6 +19,8 @@ type config struct {
 	MaxPollBatch    int64
 	LogLimitDefault int64
 	LogLimitMax     int64
+	MaxMessageBytes int64
+	MaxNameLen      int64
 	LogLevel        string
 	OTLPEndpoint    string
 }
@@ -79,6 +81,14 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	maxMessageBytes, err := envIntOr("MAX_MESSAGE_BYTES", 16384)
+	if err != nil {
+		return config{}, err
+	}
+	maxNameLen, err := envIntOr("MAX_NAME_LEN", 256)
+	if err != nil {
+		return config{}, err
+	}
 	cfg := config{
 		HTTPAddr:        envOr("HTTP_ADDR", ":8080"),
 		PGDSN:           envOr("PG_DSN", ""),
@@ -90,6 +100,8 @@ func loadConfig(args []string) (config, error) {
 		MaxPollBatch:    maxPollBatch,
 		LogLimitDefault: logLimitDefault,
 		LogLimitMax:     logLimitMax,
+		MaxMessageBytes: maxMessageBytes,
+		MaxNameLen:      maxNameLen,
 		LogLevel:        envOr("LOG_LEVEL", "info"),
 		OTLPEndpoint:    envOr("OTLP_ENDPOINT", ""),
 	}
@@ -105,6 +117,8 @@ func loadConfig(args []string) (config, error) {
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
 	fs.Int64Var(&cfg.LogLimitDefault, "log-limit-default", cfg.LogLimitDefault, "Default /log page size")
 	fs.Int64Var(&cfg.LogLimitMax, "log-limit-max", cfg.LogLimitMax, "Max /log page size")
+	fs.Int64Var(&cfg.MaxMessageBytes, "max-message-bytes", cfg.MaxMessageBytes, "Max length of a message body in bytes")
+	fs.Int64Var(&cfg.MaxNameLen, "max-name-len", cfg.MaxNameLen, "Max length of a room or participant name in bytes")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug|info|warn|error)")
 	fs.StringVar(&cfg.OTLPEndpoint, "otlp-endpoint", cfg.OTLPEndpoint, "OTLP endpoint (empty disables tracing)")
 	if err := fs.Parse(args); err != nil {
@@ -137,6 +151,12 @@ func (c config) validate() error {
 	}
 	if c.LogLimitDefault > c.LogLimitMax {
 		return fmt.Errorf("log-limit-default must be <= log-limit-max")
+	}
+	if c.MaxMessageBytes <= 0 {
+		return fmt.Errorf("max-message-bytes must be > 0")
+	}
+	if c.MaxNameLen <= 0 {
+		return fmt.Errorf("max-name-len must be > 0")
 	}
 	return nil
 }

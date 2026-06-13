@@ -51,6 +51,11 @@ duplication). `/log` returns at most `limit` messages (default
 `next` is the id to pass as the following page's `after`, or `0` on the last
 page.
 
+Writes are bounded too. A message `body` over `MAX_MESSAGE_BYTES`, or a room
+or participant `name` over `MAX_NAME_LEN`, is rejected with `400` and not
+persisted; an oversized request body is dropped by `http.MaxBytesReader`
+before it is fully buffered. Lengths are measured in bytes.
+
 Roles: `orchestrator|implementer|reviewer|human` (default `implementer`).
 Kinds: `message|system` (default `message`). Writes to an archived room
 return `409`.
@@ -80,6 +85,8 @@ All via env (the chart maps camelCase values to these):
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
 | `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |
 | `LOG_LIMIT_MAX` | `1000` | hard cap on a `/log` page size |
+| `MAX_MESSAGE_BYTES` | `16384` | max length of a message `body` in bytes; over-limit writes return `400` |
+| `MAX_NAME_LEN` | `256` | max length of a room or participant `name` in bytes; over-limit writes return `400` |
 | `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 | `OTLP_ENDPOINT` | (empty) | OTLP traces; empty disables |
 

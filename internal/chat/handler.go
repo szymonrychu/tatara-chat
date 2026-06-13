@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,14 +32,43 @@ var (
 	validKinds = []string{"message", "system"}
 )
 
+// bodyMargin is the slack added to a field-length cap when sizing the
+// request-body reader. It covers the JSON envelope (keys, braces, quotes) and
+// the other small fields in each write request, so a legitimate at-limit field
+// is never rejected by MaxBytesReader before the explicit length check runs.
+const bodyMargin = 1024
+
+// WriteLimits bounds the size of write inputs so a single authenticated client
+// cannot persist unbounded data (mirrors the read-side caps in Limits). Both
+// are measured in bytes, consistent with TEXT storage; no rune counting.
+type WriteLimits struct {
+	MaxMessageBytes int64 // max length of a message body
+	MaxNameLen      int64 // max length of a room or participant name
+}
+
+// DefaultWriteLimits returns the write limits used when none are configured.
+func DefaultWriteLimits() WriteLimits {
+	return WriteLimits{MaxMessageBytes: 16384, MaxNameLen: 256}
+}
+
 // Handler serves the chat API.
 type Handler struct {
 	store   chatStore
 	metrics *Metrics
+	limits  WriteLimits
 }
 
 // NewHandler creates a chat Handler.
-func NewHandler(s chatStore, m *Metrics) *Handler { return &Handler{store: s, metrics: m} }
+func NewHandler(s chatStore, m *Metrics, limits WriteLimits) *Handler {
+	return &Handler{store: s, metrics: m, limits: limits}
+}
+
+// limitBody wraps the request body so a payload larger than max bytes is
+// rejected before it is fully buffered; the truncated read then surfaces as
+// the usual "invalid request body" 400 from the decoder.
+func limitBody(w http.ResponseWriter, r *http.Request, maxBytes int64) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+}
 
 // Routes registers chat routes on r.
 func (h *Handler) Routes(r chi.Router) {
@@ -71,6 +101,7 @@ type createRoomReq struct {
 }
 
 func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
+	limitBody(w, r, h.limits.MaxNameLen+bodyMargin)
 	var req createRoomReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with a name field")
@@ -78,6 +109,11 @@ func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		WriteError(w, http.StatusBadRequest, "name is required", "name", "name the room after the implementation stream")
+		return
+	}
+	if int64(len(req.Name)) > h.limits.MaxNameLen {
+		WriteError(w, http.StatusBadRequest, "name is too long", "name",
+			fmt.Sprintf("name exceeds %d bytes", h.limits.MaxNameLen))
 		return
 	}
 	createdBy := req.CreatedBy
@@ -163,6 +199,7 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		return
 	}
+	limitBody(w, r, h.limits.MaxNameLen+bodyMargin)
 	var req addParticipantReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with name and role")
@@ -170,6 +207,11 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		WriteError(w, http.StatusBadRequest, "name is required", "name", "give the participant a display name")
+		return
+	}
+	if int64(len(req.Name)) > h.limits.MaxNameLen {
+		WriteError(w, http.StatusBadRequest, "name is too long", "name",
+			fmt.Sprintf("name exceeds %d bytes", h.limits.MaxNameLen))
 		return
 	}
 	role := req.Role
@@ -249,6 +291,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		return
 	}
+	limitBody(w, r, h.limits.MaxMessageBytes+bodyMargin)
 	var req sendMessageReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with participant_id and body")
@@ -260,6 +303,11 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Body == "" {
 		WriteError(w, http.StatusBadRequest, "body is required", "body", "provide message text")
+		return
+	}
+	if int64(len(req.Body)) > h.limits.MaxMessageBytes {
+		WriteError(w, http.StatusBadRequest, "body is too long", "body",
+			fmt.Sprintf("body exceeds %d bytes", h.limits.MaxMessageBytes))
 		return
 	}
 	kind := req.Kind

@@ -75,6 +75,8 @@ SWEEP_INTERVAL: {{ .Values.sweepInterval | quote }}
 MAX_POLL_BATCH: {{ .Values.maxPollBatch | quote }}
 LOG_LIMIT_DEFAULT: {{ .Values.logLimitDefault | quote }}
 LOG_LIMIT_MAX: {{ .Values.logLimitMax | quote }}
+MAX_MESSAGE_BYTES: {{ .Values.maxMessageBytes | quote }}
+MAX_NAME_LEN: {{ .Values.maxNameLen | quote }}
 LOG_LEVEL: {{ .Values.logLevel | quote }}
 OTLP_ENDPOINT: {{ .Values.otlpEndpoint | quote }}
 {{- end -}}

@@ -17,6 +17,8 @@ sweepInterval: "5m"
 maxPollBatch: 500
 logLimitDefault: 500
 logLimitMax: 1000
+maxMessageBytes: 16384
+maxNameLen: 256
 logLevel: "info"
 otlpEndpoint: ""
 

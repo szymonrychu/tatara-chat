@@ -116,7 +116,7 @@ func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Me
 }
 
 func newTestRouter(f *fakeStore) http.Handler {
-	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()))
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits())
 	r := chi.NewRouter()
 	r.Route("/", h.Routes)
 	return r
@@ -185,6 +185,92 @@ func TestSendMessageArchived(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusConflict, w.Code)
+}
+
+func TestCreateRoomNameAtLimit(t *testing.T) {
+	r := newTestRouter(newFake())
+	name := strings.Repeat("a", int(chat.DefaultWriteLimits().MaxNameLen))
+	req := httptest.NewRequest(http.MethodPost, "/rooms", strings.NewReader(`{"name":"`+name+`"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+func TestCreateRoomNameOverLimit(t *testing.T) {
+	r := newTestRouter(newFake())
+	name := strings.Repeat("a", int(chat.DefaultWriteLimits().MaxNameLen)+1)
+	req := httptest.NewRequest(http.MethodPost, "/rooms", strings.NewReader(`{"name":"`+name+`"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "name is too long")
+}
+
+func TestAddParticipantNameAtLimit(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	name := strings.Repeat("a", int(chat.DefaultWriteLimits().MaxNameLen))
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/participants",
+		strings.NewReader(`{"name":"`+name+`","role":"implementer"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+func TestAddParticipantNameOverLimit(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	r := newTestRouter(f)
+	name := strings.Repeat("a", int(chat.DefaultWriteLimits().MaxNameLen)+1)
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/participants",
+		strings.NewReader(`{"name":"`+name+`","role":"implementer"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "name is too long")
+}
+
+func TestSendMessageBodyAtLimit(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := strings.Repeat("x", int(chat.DefaultWriteLimits().MaxMessageBytes))
+	payload := `{"participant_id":"` + p.ID + `","body":"` + body + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(payload))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+func TestSendMessageBodyOverLimit(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := strings.Repeat("x", int(chat.DefaultWriteLimits().MaxMessageBytes)+1)
+	payload := `{"participant_id":"` + p.ID + `","body":"` + body + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(payload))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "body is too long")
+}
+
+// A payload far above the reader cap is rejected by MaxBytesReader before the
+// whole body is buffered; the truncated decode surfaces as a 400.
+func TestSendMessageBodyExceedsReaderCap(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := strings.Repeat("x", int(chat.DefaultWriteLimits().MaxMessageBytes)*2)
+	payload := `{"participant_id":"` + p.ID + `","body":"` + body + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(payload))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestPollRequiresParticipant(t *testing.T) {

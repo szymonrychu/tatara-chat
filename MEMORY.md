@@ -5,6 +5,17 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-13 - **Write inputs bounded app-side, not via DB CHECK (issue #15).**
+  `MAX_MESSAGE_BYTES` (16384) caps message `body`; `MAX_NAME_LEN` (256) caps
+  room/participant `name`. Enforced in the handler with explicit `len(s)` byte
+  checks (400 + standard envelope) plus an `http.MaxBytesReader` wrap sized at
+  `cap + 1024` (bodyMargin) so a payload far over the cap is dropped before full
+  buffering. No DB `CHECK` constraint: app-level keeps the limit configurable
+  without a migration (issue out-of-scope, accepted). The 1024 margin covers the
+  JSON envelope and the other small fields, so a legit at-limit field still
+  decodes; it also bounds `created_by` (no explicit check, out of issue scope)
+  at `MAX_NAME_LEN + 1024`. Limits live on the Handler via `chat.WriteLimits`,
+  mirroring the read-side `chat.Limits` on the Store.
 - 2026-06-12 - **TTL is idle-based, not age-from-creation (issue #3).** Rooms
   carry `last_activity_at` (migration 0002, backfilled from message timestamps);
   AddMessage bumps it in the same statement via a data-modifying CTE (INSERT

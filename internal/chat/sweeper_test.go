@@ -34,3 +34,17 @@ func TestSweeperTicks(t *testing.T) {
 	cancel()
 	sw.Wait()
 }
+
+// TestSweeperSweepsImmediately guards against the regression where the first
+// sweep only ran one full interval after Start. With a 1h interval the ticker
+// never fires within the assertion window, so a passing assertion proves the
+// initial sweep happened at t=0.
+func TestSweeperSweepsImmediately(t *testing.T) {
+	f := &fakeSweepStore{}
+	sw := chat.NewSweeper(f, 24*time.Hour, 0, 0, time.Hour, nil, chat.NewMetrics(prometheus.NewRegistry()))
+	ctx, cancel := context.WithCancel(context.Background())
+	sw.Start(ctx)
+	require.Eventually(t, func() bool { return f.calls.Load() >= 1 }, time.Second, 5*time.Millisecond)
+	cancel()
+	sw.Wait()
+}

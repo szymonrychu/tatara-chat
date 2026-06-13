@@ -37,11 +37,14 @@ func NewSweeper(s sweepStore, ttl, maxAge, retention, interval time.Duration, lo
 	return &Sweeper{store: s, ttl: ttl, maxAge: maxAge, retention: retention, interval: interval, log: log, metrics: m}
 }
 
-// Start runs the sweep loop until ctx is cancelled.
+// Start runs the sweep loop until ctx is cancelled. The first sweep runs
+// immediately so the active-room gauge and archival reflect reality without
+// waiting a full interval after each (re)start.
 func (s *Sweeper) Start(ctx context.Context) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		s.sweepOnce(ctx)
 		t := time.NewTicker(s.interval)
 		defer t.Stop()
 		for {
@@ -49,35 +52,45 @@ func (s *Sweeper) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				n, err := s.store.ArchiveExpired(ctx, s.ttl, s.maxAge)
-				if err != nil {
-					s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
-					continue
-				}
-				if n > 0 {
-					s.log.InfoContext(ctx, "chat: ttl sweep", "archived", n)
-					if s.metrics != nil {
-						s.metrics.Rooms.WithLabelValues("ttl_archived").Add(float64(n))
-					}
-				}
-				if p, err := s.store.PurgeArchived(ctx, s.retention); err != nil {
-					s.log.WarnContext(ctx, "chat: purge sweep failed", "error", err)
-				} else if p > 0 {
-					s.log.InfoContext(ctx, "chat: purge sweep", "purged", p)
-					if s.metrics != nil {
-						s.metrics.Rooms.WithLabelValues("purged").Add(float64(p))
-					}
-				}
-				if s.metrics != nil {
-					if active, err := s.store.CountActiveRooms(ctx); err == nil {
-						s.metrics.ActiveRooms.Set(float64(active))
-					} else {
-						s.log.WarnContext(ctx, "chat: active-room sample failed", "error", err)
-					}
-				}
+				s.sweepOnce(ctx)
 			}
 		}
 	}()
+}
+
+// sweepOnce archives expired rooms, purges old archived rooms, and samples the
+// active-room gauge. It returns early if ctx is already cancelled so an
+// immediate shutdown after Start does not issue store calls.
+func (s *Sweeper) sweepOnce(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	n, err := s.store.ArchiveExpired(ctx, s.ttl, s.maxAge)
+	if err != nil {
+		s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
+		return
+	}
+	if n > 0 {
+		s.log.InfoContext(ctx, "chat: ttl sweep", "archived", n)
+		if s.metrics != nil {
+			s.metrics.Rooms.WithLabelValues("ttl_archived").Add(float64(n))
+		}
+	}
+	if p, err := s.store.PurgeArchived(ctx, s.retention); err != nil {
+		s.log.WarnContext(ctx, "chat: purge sweep failed", "error", err)
+	} else if p > 0 {
+		s.log.InfoContext(ctx, "chat: purge sweep", "purged", p)
+		if s.metrics != nil {
+			s.metrics.Rooms.WithLabelValues("purged").Add(float64(p))
+		}
+	}
+	if s.metrics != nil {
+		if active, err := s.store.CountActiveRooms(ctx); err == nil {
+			s.metrics.ActiveRooms.Set(float64(active))
+		} else {
+			s.log.WarnContext(ctx, "chat: active-room sample failed", "error", err)
+		}
+	}
 }
 
 // Wait blocks until the sweep loop has exited.

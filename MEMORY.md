@@ -6,6 +6,16 @@ Format: `YYYY-MM-DD - decision/finding`
 ---
 
 - 2026-06-14 - **mise toolchain: helm via mise shim, not homebrew.** `.mise.toml` pins `helm = "4.2.1"` with `min_version = "2026.6.3"`. `HELM_BIN` and `HELM_UNITTEST_BIN` in the Makefile now use the bare `helm` shim (resolved by mise on PATH); the old homebrew `/opt/homebrew/bin/helm` fallback and the stale helm 3.16/unittest-plugin comment block are removed. CI `lint`/`test`/`build`/`smoke` jobs install `build-essential` (provides `make` + `gcc`) before `jdx/mise-action@v2`.
+- 2026-06-14 - **`helm dependency build` needs the cnpg HTTP repo added first
+  (issue #26, PR #28 pipeline fix).** Both the `chart-validate` job and the
+  push-only `chart` job called `helm dependency build` without registering the
+  classic (non-OCI) cnpg repo, so helm 4 (via azure/setup-helm@v4) failed with
+  "no repository definition for https://cloudnative-pg.github.io/charts". Added
+  `helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts` before
+  each `helm dependency build`. Reproduced and verified locally with helm 4.2.0:
+  repo add -> dep build -> lint -> template (defaults and ingress/networkPolicy)
+  all pass. The downloaded `cluster-*.tgz` is gitignored, so the diff stays
+  ci.yml-only.
 - 2026-06-14 - **main's CI chart job was always red; PRs never caught it
   (issue #26).** `helm package` failed with "found in Chart.yaml, but missing in
   charts/ directory: cluster" because the cnpg `cluster` subchart tgz is

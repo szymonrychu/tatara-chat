@@ -45,6 +45,10 @@ jobs:
       - name: build deps, lint and render chart
         run: |
           NAME="$(basename "$(ls -d charts/*/)")"
+          # helm dependency build needs the classic (non-OCI) cnpg repo
+          # registered locally, else it errors "no repository definition
+          # for https://cloudnative-pg.github.io/charts".
+          helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts
           helm dependency build "charts/$NAME"
           helm lint "charts/$NAME"
           # Render with defaults, then with the opt-in templates that the
@@ -117,6 +121,7 @@ jobs:
           SHORT_SHA="${GITHUB_SHA:0:7}"
           VERSION="$(git describe --tags --always --dirty)"
           NAME="$(basename "$(ls -d charts/*/)")"
+          helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts
           helm dependency build "charts/$NAME"
           helm registry login harbor.szymonrichert.pl -u "$HARBOR_USERNAME" -p "$HARBOR_PASSWORD"
           helm package "charts/$NAME" --version "0.0.0-${SHORT_SHA}" --app-version "${VERSION}"

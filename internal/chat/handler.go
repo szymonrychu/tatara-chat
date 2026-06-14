@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/szymonrychu/tatara-chat/internal/auth"
 )
 
 // chatStore is the persistence surface the handler needs.
@@ -72,13 +75,45 @@ func DefaultLongPollLimits() LongPollLimits {
 type Handler struct {
 	store    chatStore
 	metrics  *Metrics
+	logger   *slog.Logger
 	limits   WriteLimits
 	longPoll LongPollLimits
 }
 
-// NewHandler creates a chat Handler.
-func NewHandler(s chatStore, m *Metrics, limits WriteLimits, longPoll LongPollLimits) *Handler {
-	return &Handler{store: s, metrics: m, limits: limits, longPoll: longPoll}
+// NewHandler creates a chat Handler. A nil logger falls back to slog.Default.
+func NewHandler(s chatStore, m *Metrics, logger *slog.Logger, limits WriteLimits, longPoll LongPollLimits) *Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Handler{store: s, metrics: m, logger: logger, limits: limits, longPoll: longPoll}
+}
+
+// requestID returns the per-request id the http middleware stamped on the
+// response header before the handler ran (empty when unset, e.g. unit tests).
+func requestID(w http.ResponseWriter) string { return w.Header().Get("X-Request-Id") }
+
+// actor returns the authenticated subject for business-action logs, or "" when
+// auth is disabled (tests) or the token carried no sub.
+func actor(r *http.Request) string {
+	if c, ok := auth.ClaimsFromContext(r.Context()); ok {
+		return c.Subject
+	}
+	return ""
+}
+
+// failStore records a store/business failure on the error counter, logs it at
+// ERROR with correlation fields, and writes the 500 envelope.
+func (h *Handler) failStore(w http.ResponseWriter, r *http.Request, op, msg string, err error) {
+	h.metrics.Errors.WithLabelValues(op).Inc()
+	h.logger.ErrorContext(r.Context(), "chat: "+op+" failed",
+		"request_id", requestID(w), "user", actor(r), "action", op, "error", err)
+	WriteError(w, http.StatusInternalServerError, msg, "", "")
+}
+
+// action logs a completed business action at INFO with the rule #12 fields.
+func (h *Handler) action(w http.ResponseWriter, r *http.Request, op, resourceID string) {
+	h.logger.InfoContext(r.Context(), "chat: "+op,
+		"request_id", requestID(w), "user", actor(r), "action", op, "resource_id", resourceID)
 }
 
 // limitBody wraps the request body so a payload larger than max bytes is
@@ -140,10 +175,11 @@ func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	rm, err := h.store.CreateRoom(r.Context(), req.Name, createdBy)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to create room", "", "")
+		h.failStore(w, r, OpCreateRoom, "failed to create room", err)
 		return
 	}
 	h.metrics.Rooms.WithLabelValues("created").Inc()
+	h.action(w, r, OpCreateRoom, rm.ID)
 	WriteJSON(w, http.StatusCreated, rm)
 }
 
@@ -155,7 +191,7 @@ func (h *Handler) listRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	rooms, err := h.store.ListRooms(r.Context(), status)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to list rooms", "", "")
+		h.failStore(w, r, OpListRooms, "failed to list rooms", err)
 		return
 	}
 	if rooms == nil {
@@ -175,12 +211,12 @@ func (h *Handler) getRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to fetch room", "", "")
+		h.failStore(w, r, OpGetRoom, "failed to fetch room", err)
 		return
 	}
 	parts, err := h.store.ListParticipants(r.Context(), id)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to fetch participants", "", "")
+		h.failStore(w, r, OpGetRoom, "failed to fetch participants", err)
 		return
 	}
 	if parts == nil {
@@ -200,10 +236,11 @@ func (h *Handler) archiveRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to archive room", "", "")
+		h.failStore(w, r, OpArchiveRoom, "failed to archive room", err)
 		return
 	}
 	h.metrics.Rooms.WithLabelValues("archived").Inc()
+	h.action(w, r, OpArchiveRoom, id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -247,10 +284,11 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to add participant", "", "")
+		h.failStore(w, r, OpAddParticipant, "failed to add participant", err)
 		return
 	}
 	h.metrics.Participants.WithLabelValues("join").Inc()
+	h.action(w, r, OpAddParticipant, p.ID)
 	WriteJSON(w, http.StatusCreated, p)
 }
 
@@ -265,7 +303,7 @@ func (h *Handler) listParticipants(w http.ResponseWriter, r *http.Request) {
 	}
 	parts, err := h.store.ListParticipants(r.Context(), id)
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to list participants", "", "")
+		h.failStore(w, r, OpListParticipants, "failed to list participants", err)
 		return
 	}
 	if parts == nil {
@@ -290,10 +328,11 @@ func (h *Handler) removeParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to remove participant", "", "")
+		h.failStore(w, r, OpRemoveParticipant, "failed to remove participant", err)
 		return
 	}
 	h.metrics.Participants.WithLabelValues("leave").Inc()
+	h.action(w, r, OpRemoveParticipant, pid)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -354,7 +393,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to send message", "", "")
+		h.failStore(w, r, OpSendMessage, "failed to send message", err)
 		return
 	}
 	scope := "global"
@@ -362,6 +401,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		scope = "dm"
 	}
 	h.metrics.Messages.WithLabelValues(m.Kind, scope).Inc()
+	h.action(w, r, OpSendMessage, strconv.FormatInt(m.ID, 10))
 	WriteJSON(w, http.StatusCreated, m)
 }
 
@@ -386,7 +426,7 @@ func (h *Handler) pollMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to poll messages", "", "")
+		h.failStore(w, r, OpPollMessages, "failed to poll messages", err)
 		return
 	}
 	h.metrics.Polls.Inc()
@@ -477,7 +517,7 @@ func (h *Handler) log(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		WriteError(w, http.StatusInternalServerError, "failed to fetch log", "", "")
+		h.failStore(w, r, OpLog, "failed to fetch log", err)
 		return
 	}
 	if msgs == nil {

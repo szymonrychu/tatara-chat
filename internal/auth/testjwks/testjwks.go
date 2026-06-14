@@ -206,5 +206,5 @@ func (s *Server) Middleware(audience string) func(http.Handler) http.Handler {
 	if err != nil {
 		panic(fmt.Sprintf("testjwks: NewVerifier: %v", err))
 	}
-	return auth.Middleware(v)
+	return auth.Middleware(v, nil)
 }

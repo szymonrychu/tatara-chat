@@ -18,12 +18,14 @@ func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
 const wwwAuthenticate = `Bearer realm="tatara-chat"`
 
 // Middleware returns a chi-compatible middleware that verifies the Bearer token
-// and injects parsed Claims into the request context.
-func Middleware(v *Verifier) func(http.Handler) http.Handler {
+// and injects parsed Claims into the request context. A nil m disables auth
+// metrics (tests).
+func Middleware(v *Verifier, m *Metrics) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, reason := bearerToken(r)
 			if raw == "" {
+				m.incRejection(reason)
 				slog.WarnContext(r.Context(), "auth: rejected", "reason", reason)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
 				http.Error(w, "missing bearer token", http.StatusUnauthorized)
@@ -31,7 +33,8 @@ func Middleware(v *Verifier) func(http.Handler) http.Handler {
 			}
 			claims, err := v.Verify(r.Context(), raw)
 			if err != nil {
-				slog.WarnContext(r.Context(), "auth: rejected", "reason", "invalid_token")
+				m.incRejection(reasonInvalidToken)
+				slog.WarnContext(r.Context(), "auth: rejected", "reason", reasonInvalidToken)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
 				http.Error(w, "invalid token", http.StatusUnauthorized)
 				return

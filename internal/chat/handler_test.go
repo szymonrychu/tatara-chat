@@ -124,12 +124,20 @@ func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Me
 }
 
 func newTestRouter(f *fakeStore) http.Handler {
+	r, _ := newTestRouterM(f)
+	return r
+}
+
+// newTestRouterM is newTestRouter but also returns the chat metrics so a test
+// can assert the domain counters the handler increments.
+func newTestRouterM(f *fakeStore) (http.Handler, *chat.Metrics) {
 	// Fast long-poll bounds so blocking-wait tests resolve in milliseconds.
 	lp := chat.LongPollLimits{MaxWait: 200 * time.Millisecond, Interval: 5 * time.Millisecond}
-	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp)
+	m := chat.NewMetrics(prometheus.NewRegistry())
+	h := chat.NewHandler(f, m, nil, chat.DefaultWriteLimits(), lp)
 	r := chi.NewRouter()
 	r.Route("/", h.Routes)
-	return r
+	return r, m
 }
 
 func TestCreateRoom(t *testing.T) {

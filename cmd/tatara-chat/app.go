@@ -98,7 +98,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		LogLimitDefault: cfg.LogLimitDefault,
 		LogLimitMax:     cfg.LogLimitMax,
 	})
-	handler := chat.NewHandler(store, metrics, chat.WriteLimits{
+	handler := chat.NewHandler(store, metrics, logger, chat.WriteLimits{
 		MaxMessageBytes: cfg.MaxMessageBytes,
 		MaxNameLen:      cfg.MaxNameLen,
 	}, chat.LongPollLimits{
@@ -115,10 +115,11 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		cancel()
 		return nil, err
 	}
+	authMetrics := auth.NewMetrics(reg)
 
 	router := httpapi.NewRouter(httpapi.Config{
 		Chat:       handler.Routes,
-		Verify:     auth.Middleware(verifier),
+		Verify:     auth.Middleware(verifier, authMetrics),
 		Logger:     logger,
 		Registry:   reg,
 		ReadyCheck: readyzFunc(db),

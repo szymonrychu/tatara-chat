@@ -5,6 +5,7 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-14 - **mise toolchain: helm via mise shim, not homebrew.** `.mise.toml` pins `helm = "4.2.1"` with `min_version = "2026.6.3"`. `HELM_BIN` and `HELM_UNITTEST_BIN` in the Makefile now use the bare `helm` shim (resolved by mise on PATH); the old homebrew `/opt/homebrew/bin/helm` fallback and the stale helm 3.16/unittest-plugin comment block are removed. CI `lint`/`test`/`build`/`smoke` jobs install `build-essential` (provides `make` + `gcc`) before `jdx/mise-action@v2`.
 - 2026-06-13 - **NetworkPolicy is opt-in and port-based, not selector-based
   (issue #7).** `networkPolicy.enabled` (default false) so no live deploy breaks
   until the operator enables and verifies. Rules are port-only, no

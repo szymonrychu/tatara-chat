@@ -9,19 +9,9 @@ DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 IMAGE_REF := $(REGISTRY)/$(IMAGE_NAME):$(VERSION)
 
-# Resolve helm binary via mise to avoid homebrew helm 4.x shadow.
-# mise exec sets a PATH that includes the versioned helm dir before homebrew.
-HELM_BIN := $(shell mise exec -- bash -c 'echo $$PATH' | tr ':' '\n' | grep -m1 'mise/installs/helm')
-ifdef HELM_BIN
-HELM_BIN := $(HELM_BIN)/helm
-else
+# Use helm from the mise shim (pinned to 4.2.1 in .mise.toml).
 HELM_BIN := helm
-endif
-
-# helm-unittest plugin requires helm 4.x plugin API (platformHooks). The mise-managed
-# helm 3.16 cannot load the plugin. Use brew-installed helm 4.x (direct path) for
-# chart-test so the unittest plugin resolves correctly.
-HELM_UNITTEST_BIN := $(shell ls /opt/homebrew/bin/helm 2>/dev/null || echo $(HELM_BIN))
+HELM_UNITTEST_BIN := helm
 
 .PHONY: all lint test build image chart-lint chart-test tidy fmt clean ci
 

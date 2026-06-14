@@ -1,0 +1,24 @@
+min_version = "2026.6.3"
+
+[tools]
+go = "1.25.0"
+golangci-lint = "2.12.2"
+helm = "4.2.1"
+
+[env]
+GOFLAGS = "-count=1"
+
+[tasks.lint]
+run = "make lint"
+
+[tasks.test]
+run = "make test"
+
+[tasks.build]
+run = "make build"
+
+[hooks]
+postinstall = """
+  mise exec -- helm plugin install https://github.com/databus23/helm-diff --version v3.9.14 2>/dev/null || true
+  mise exec -- helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.8.2 2>/dev/null || true
+"""

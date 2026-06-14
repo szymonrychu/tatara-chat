@@ -94,9 +94,11 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 
 	metrics := chat.NewMetrics(reg)
 	store := chat.NewStore(db, chat.Limits{
-		MaxPollBatch:    cfg.MaxPollBatch,
-		LogLimitDefault: cfg.LogLimitDefault,
-		LogLimitMax:     cfg.LogLimitMax,
+		MaxPollBatch:     cfg.MaxPollBatch,
+		LogLimitDefault:  cfg.LogLimitDefault,
+		LogLimitMax:      cfg.LogLimitMax,
+		ListRoomsDefault: cfg.ListRoomsDefault,
+		ListRoomsMax:     cfg.ListRoomsMax,
 	})
 	handler := chat.NewHandler(store, metrics, chat.WriteLimits{
 		MaxMessageBytes: cfg.MaxMessageBytes,

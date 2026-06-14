@@ -17,7 +17,7 @@ import (
 // chatStore is the persistence surface the handler needs.
 type chatStore interface {
 	CreateRoom(ctx context.Context, name, createdBy string) (Room, error)
-	ListRooms(ctx context.Context, status string) ([]Room, error)
+	ListRooms(ctx context.Context, status, after string, limit int64) ([]Room, string, error)
 	GetRoom(ctx context.Context, id string) (Room, error)
 	ArchiveRoom(ctx context.Context, id string) error
 	AddParticipant(ctx context.Context, roomID, name, role string) (Participant, error)
@@ -153,7 +153,16 @@ func (h *Handler) listRooms(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid status filter", "status", "status must be active or archived")
 		return
 	}
-	rooms, err := h.store.ListRooms(r.Context(), status)
+	after := r.URL.Query().Get("after")
+	limit, ok := queryInt(w, r, "limit")
+	if !ok {
+		return
+	}
+	rooms, next, err := h.store.ListRooms(r.Context(), status, after, limit)
+	if errors.Is(err, ErrBadCursor) {
+		WriteError(w, http.StatusBadRequest, "invalid after cursor", "after", "use the next value from a prior page")
+		return
+	}
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "failed to list rooms", "", "")
 		return
@@ -161,7 +170,7 @@ func (h *Handler) listRooms(w http.ResponseWriter, r *http.Request) {
 	if rooms == nil {
 		rooms = []Room{}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"rooms": rooms, "count": len(rooms)})
+	WriteJSON(w, http.StatusOK, map[string]any{"rooms": rooms, "count": len(rooms), "next": next})
 }
 
 func (h *Handler) getRoom(w http.ResponseWriter, r *http.Request) {

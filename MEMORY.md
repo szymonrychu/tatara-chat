@@ -5,6 +5,25 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-14 - **GET /rooms bounded and paginated (issue #24).** `ListRooms` was
+  the last unbounded list endpoint (Poll/Log bounded in #1, storage bounded in
+  #19, but the rooms response still scanned every row). Now mirrors the `Log`
+  pattern: SQL `LIMIT` plus a `(created_at DESC, id DESC)` keyset cursor,
+  additive response `{"rooms","count","next"}`. Chose a keyset over
+  `?limit&offset` because the orchestrator spawns a room per stream, so offset
+  pagination would drift/duplicate under concurrent inserts. Rooms have no
+  monotonic int id (UUID PK), so the cursor is an opaque base64 of
+  `created_at_unix_nanos|id`; timestamptz keeps microsecond precision so the
+  nanos round-trip reproduces the stored instant and the boundary row is
+  excluded (tuple `<`, not `<=`). New `LIST_ROOMS_LIMIT_DEFAULT` (100) and
+  `LIST_ROOMS_LIMIT_MAX` (1000) scalars wired values -> ConfigMap -> env (rule
+  6); default is smaller than `LOG_LIMIT_DEFAULT` (500) because rooms are
+  heavier than log lines and typical callers list active streams. Migration 0003
+  adds `(status, created_at DESC, id DESC)` to keep the filtered page
+  index-only; the unfiltered list (no status) cannot use the leading status
+  column for ordering but the table is bounded by `ROOM_RETENTION`. A malformed
+  cursor returns `ErrBadCursor` -> 400, not a 500. Maintainer approved the
+  keyset + 100/1000 default/cap in the issue thread before implementation.
 - 2026-06-13 - **NetworkPolicy is opt-in and port-based, not selector-based
   (issue #7).** `networkPolicy.enabled` (default false) so no live deploy breaks
   until the operator enables and verifies. Rules are port-only, no

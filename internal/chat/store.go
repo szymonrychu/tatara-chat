@@ -3,22 +3,34 @@ package chat
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// Limits bounds the result sets Poll and Log return so a room's backlog never
-// loads into a single unbounded response. All values are message counts.
+// Limits bounds the result sets the read paths return so a room's backlog or
+// the room list never loads into a single unbounded response. The message-count
+// fields bound Poll and Log; the room-count fields bound ListRooms.
 type Limits struct {
-	MaxPollBatch    int64 // cap on messages fetched per Poll before filtering
-	LogLimitDefault int64 // Log page size when the caller sends no limit
-	LogLimitMax     int64 // hard cap on a Log page size
+	MaxPollBatch     int64 // cap on messages fetched per Poll before filtering
+	LogLimitDefault  int64 // Log page size when the caller sends no limit
+	LogLimitMax      int64 // hard cap on a Log page size
+	ListRoomsDefault int64 // ListRooms page size when the caller sends no limit
+	ListRoomsMax     int64 // hard cap on a ListRooms page size
 }
 
 // DefaultLimits returns the limits used when none are configured.
 func DefaultLimits() Limits {
-	return Limits{MaxPollBatch: 500, LogLimitDefault: 500, LogLimitMax: 1000}
+	return Limits{
+		MaxPollBatch:     500,
+		LogLimitDefault:  500,
+		LogLimitMax:      1000,
+		ListRoomsDefault: 100,
+		ListRoomsMax:     1000,
+	}
 }
 
 // Store persists rooms, participants, and messages on a *sql.DB (pgx stdlib).
@@ -44,29 +56,88 @@ func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, e
 	return rm, nil
 }
 
-// ListRooms returns rooms, optionally filtered by status, newest first.
-func (s *Store) ListRooms(ctx context.Context, status string) ([]Room, error) {
+// ListRooms returns a bounded page of rooms, newest first, optionally filtered
+// by status. The order is a stable (created_at DESC, id DESC) keyset so paging
+// is loss-free under concurrent inserts. after is an opaque cursor from a prior
+// page's next ("" starts from the newest room); a malformed cursor yields
+// ErrBadCursor. The page size is limit, clamped to Limits.ListRoomsMax and
+// defaulting to Limits.ListRoomsDefault when limit <= 0. next is the cursor to
+// pass as after for the following page, or "" when this page is the last one.
+func (s *Store) ListRooms(ctx context.Context, status, after string, limit int64) ([]Room, string, error) {
+	if limit <= 0 {
+		limit = s.limits.ListRoomsDefault
+	}
+	if limit > s.limits.ListRoomsMax {
+		limit = s.limits.ListRoomsMax
+	}
 	q := `SELECT id, name, created_by, status, created_at, last_activity_at FROM chat_rooms`
 	var args []any
+	var conds []string
 	if status != "" {
-		q += ` WHERE status = $1`
 		args = append(args, status)
+		conds = append(conds, fmt.Sprintf("status = $%d", len(args)))
 	}
-	q += ` ORDER BY created_at DESC`
+	if after != "" {
+		ts, id, err := decodeRoomCursor(after)
+		if err != nil {
+			return nil, "", err
+		}
+		// (created_at, id) DESC keyset: rows strictly older than the cursor.
+		args = append(args, ts, id)
+		conds = append(conds, fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args)))
+	}
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, limit)
+	q += fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d", len(args))
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list rooms: %w", err)
+		return nil, "", fmt.Errorf("list rooms: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Room
 	for rows.Next() {
 		var rm Room
 		if err := rows.Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt, &rm.LastActivityAt); err != nil {
-			return nil, fmt.Errorf("scan room: %w", err)
+			return nil, "", fmt.Errorf("scan room: %w", err)
 		}
 		out = append(out, rm)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	var next string
+	if int64(len(out)) == limit {
+		next = encodeRoomCursor(out[len(out)-1])
+	}
+	return out, next, nil
+}
+
+// encodeRoomCursor packs a room's (created_at, id) into an opaque, URL-safe
+// cursor. created_at is carried as Unix nanoseconds; Postgres timestamptz keeps
+// microsecond precision, so the round-trip reproduces the stored instant.
+func encodeRoomCursor(rm Room) string {
+	raw := fmt.Sprintf("%d|%s", rm.CreatedAt.UnixNano(), rm.ID)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// decodeRoomCursor reverses encodeRoomCursor. Any malformed input yields
+// ErrBadCursor so the handler can answer 400 rather than 500.
+func decodeRoomCursor(cur string) (time.Time, string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(cur)
+	if err != nil {
+		return time.Time{}, "", ErrBadCursor
+	}
+	ts, id, ok := strings.Cut(string(b), "|")
+	if !ok || id == "" {
+		return time.Time{}, "", ErrBadCursor
+	}
+	nanos, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return time.Time{}, "", ErrBadCursor
+	}
+	return time.Unix(0, nanos).UTC(), id, nil
 }
 
 // GetRoom fetches a room by id. Returns ErrNotFound when missing.

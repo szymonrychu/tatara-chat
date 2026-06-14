@@ -37,14 +37,24 @@ func (f *fakeStore) CreateRoom(_ context.Context, name, by string) (chat.Room, e
 	f.rooms[id] = rm
 	return rm, nil
 }
-func (f *fakeStore) ListRooms(_ context.Context, status string) ([]chat.Room, error) {
+func (f *fakeStore) ListRooms(_ context.Context, status, after string, limit int64) ([]chat.Room, string, error) {
+	if after == "bad" {
+		return nil, "", chat.ErrBadCursor
+	}
 	var out []chat.Room
 	for _, r := range f.rooms {
 		if status == "" || r.Status == status {
 			out = append(out, r)
 		}
 	}
-	return out, nil
+	// Mimic the store's "full page implies more" contract so handler tests can
+	// assert a non-empty next cursor.
+	var next string
+	if limit > 0 && int64(len(out)) > limit {
+		out = out[:limit]
+		next = "cursor"
+	}
+	return out, next, nil
 }
 func (f *fakeStore) GetRoom(_ context.Context, id string) (chat.Room, error) {
 	r, ok := f.rooms[id]
@@ -420,6 +430,36 @@ func TestMalformedRoomIDIs404(t *testing.T) {
 func TestListRoomsInvalidStatus(t *testing.T) {
 	r := newTestRouter(newFake())
 	req := httptest.NewRequest(http.MethodGet, "/rooms?status=bogus", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestListRoomsReturnsNext(t *testing.T) {
+	f := newFake()
+	for i := 0; i < 3; i++ {
+		f.CreateRoom(context.Background(), "s", "orchestrator")
+	}
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodGet, "/rooms?limit=2", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"next"`)
+	require.Contains(t, w.Body.String(), `"count":2`)
+}
+
+func TestListRoomsRejectsBadLimit(t *testing.T) {
+	r := newTestRouter(newFake())
+	req := httptest.NewRequest(http.MethodGet, "/rooms?limit=abc", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestListRoomsRejectsBadCursor(t *testing.T) {
+	r := newTestRouter(newFake())
+	req := httptest.NewRequest(http.MethodGet, "/rooms?after=bad", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)

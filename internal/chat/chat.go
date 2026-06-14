@@ -14,6 +14,9 @@ var ErrNotFound = errors.New("not found")
 // ErrRoomArchived is returned when writing to an archived room.
 var ErrRoomArchived = errors.New("room is archived")
 
+// ErrBadCursor is returned when a pagination cursor cannot be decoded.
+var ErrBadCursor = errors.New("invalid cursor")
+
 // Room is a named chat instance.
 type Room struct {
 	ID             string    `json:"id"`

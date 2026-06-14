@@ -22,6 +22,8 @@ type config struct {
 	MaxPollBatch     int64
 	LogLimitDefault  int64
 	LogLimitMax      int64
+	ListRoomsDefault int64
+	ListRoomsMax     int64
 	MaxMessageBytes  int64
 	MaxNameLen       int64
 	LogLevel         string
@@ -96,6 +98,14 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	listRoomsDefault, err := envIntOr("LIST_ROOMS_LIMIT_DEFAULT", 100)
+	if err != nil {
+		return config{}, err
+	}
+	listRoomsMax, err := envIntOr("LIST_ROOMS_LIMIT_MAX", 1000)
+	if err != nil {
+		return config{}, err
+	}
 	maxMessageBytes, err := envIntOr("MAX_MESSAGE_BYTES", 16384)
 	if err != nil {
 		return config{}, err
@@ -118,6 +128,8 @@ func loadConfig(args []string) (config, error) {
 		MaxPollBatch:     maxPollBatch,
 		LogLimitDefault:  logLimitDefault,
 		LogLimitMax:      logLimitMax,
+		ListRoomsDefault: listRoomsDefault,
+		ListRoomsMax:     listRoomsMax,
 		MaxMessageBytes:  maxMessageBytes,
 		MaxNameLen:       maxNameLen,
 		LogLevel:         envOr("LOG_LEVEL", "info"),
@@ -138,6 +150,8 @@ func loadConfig(args []string) (config, error) {
 	fs.Int64Var(&cfg.MaxPollBatch, "max-poll-batch", cfg.MaxPollBatch, "Max messages returned per poll")
 	fs.Int64Var(&cfg.LogLimitDefault, "log-limit-default", cfg.LogLimitDefault, "Default /log page size")
 	fs.Int64Var(&cfg.LogLimitMax, "log-limit-max", cfg.LogLimitMax, "Max /log page size")
+	fs.Int64Var(&cfg.ListRoomsDefault, "list-rooms-limit-default", cfg.ListRoomsDefault, "Default /rooms page size")
+	fs.Int64Var(&cfg.ListRoomsMax, "list-rooms-limit-max", cfg.ListRoomsMax, "Max /rooms page size")
 	fs.Int64Var(&cfg.MaxMessageBytes, "max-message-bytes", cfg.MaxMessageBytes, "Max length of a message body in bytes")
 	fs.Int64Var(&cfg.MaxNameLen, "max-name-len", cfg.MaxNameLen, "Max length of a room or participant name in bytes")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug|info|warn|error)")
@@ -184,6 +198,15 @@ func (c config) validate() error {
 	}
 	if c.LogLimitDefault > c.LogLimitMax {
 		return fmt.Errorf("log-limit-default must be <= log-limit-max")
+	}
+	if c.ListRoomsDefault <= 0 {
+		return fmt.Errorf("list-rooms-limit-default must be > 0")
+	}
+	if c.ListRoomsMax <= 0 {
+		return fmt.Errorf("list-rooms-limit-max must be > 0")
+	}
+	if c.ListRoomsDefault > c.ListRoomsMax {
+		return fmt.Errorf("list-rooms-limit-default must be <= list-rooms-limit-max")
 	}
 	if c.MaxMessageBytes <= 0 {
 		return fmt.Errorf("max-message-bytes must be > 0")

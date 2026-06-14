@@ -21,6 +21,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.Equal(t, int64(500), cfg.MaxPollBatch)
 	require.Equal(t, int64(500), cfg.LogLimitDefault)
 	require.Equal(t, int64(1000), cfg.LogLimitMax)
+	require.Equal(t, int64(100), cfg.ListRoomsDefault)
+	require.Equal(t, int64(1000), cfg.ListRoomsMax)
 	require.Equal(t, int64(16384), cfg.MaxMessageBytes)
 	require.Equal(t, int64(256), cfg.MaxNameLen)
 }
@@ -30,6 +32,11 @@ func TestValidateRejectsBadLimits(t *testing.T) {
 	cfg.PGDSN = "postgres://x"
 	require.NoError(t, cfg.validate())
 	cfg.LogLimitDefault = cfg.LogLimitMax + 1
+	require.Error(t, cfg.validate())
+
+	cfg, _ = loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	cfg.ListRoomsDefault = cfg.ListRoomsMax + 1
 	require.Error(t, cfg.validate())
 
 	cfg, _ = loadConfig(nil)

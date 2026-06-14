@@ -27,9 +27,10 @@ func TestRoomLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rm.ID, got.ID)
 
-	rooms, err := s.ListRooms(ctx, "active")
+	rooms, next, err := s.ListRooms(ctx, "active", "", 0)
 	require.NoError(t, err)
 	require.Len(t, rooms, 1)
+	require.Empty(t, next)
 
 	require.NoError(t, s.ArchiveRoom(ctx, rm.ID))
 	got, err = s.GetRoom(ctx, rm.ID)
@@ -191,6 +192,56 @@ func TestLogPagination(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs, 3)
 	require.Equal(t, msgs[2].ID, next)
+}
+
+func TestListRoomsPagination(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.Limits{ListRoomsDefault: 2, ListRoomsMax: 3})
+
+	for i := 0; i < 5; i++ {
+		_, err := s.CreateRoom(ctx, "page", "orchestrator")
+		require.NoError(t, err)
+	}
+
+	// Default page size (2) walks every room via next, newest first, no dupes.
+	var ids []string
+	seen := map[string]bool{}
+	var after string
+	for {
+		rooms, next, err := s.ListRooms(ctx, "", after, 0)
+		require.NoError(t, err)
+		for _, rm := range rooms {
+			require.False(t, seen[rm.ID], "room %s returned twice", rm.ID)
+			seen[rm.ID] = true
+			ids = append(ids, rm.ID)
+		}
+		if next == "" {
+			require.Less(t, len(rooms), 2)
+			break
+		}
+		require.Len(t, rooms, 2)
+		after = next
+	}
+	require.Len(t, ids, 5)
+
+	// limit above the max is clamped to ListRoomsMax (3).
+	rooms, next, err := s.ListRooms(ctx, "", "", 100)
+	require.NoError(t, err)
+	require.Len(t, rooms, 3)
+	require.NotEmpty(t, next)
+
+	// A malformed cursor is rejected, not a 500-shaped scan.
+	_, _, err = s.ListRooms(ctx, "", "not-a-cursor", 0)
+	require.ErrorIs(t, err, chat.ErrBadCursor)
+
+	// The status filter composes with paging.
+	require.NoError(t, s.ArchiveRoom(ctx, ids[0]))
+	arch, _, err := s.ListRooms(ctx, "archived", "", 0)
+	require.NoError(t, err)
+	require.Len(t, arch, 1)
+	require.Equal(t, ids[0], arch[0].ID)
 }
 
 func TestArchiveExpired(t *testing.T) {

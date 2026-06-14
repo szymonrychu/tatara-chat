@@ -4,12 +4,16 @@ import "github.com/prometheus/client_golang/prometheus"
 
 // Metrics holds the chat domain counters/gauges.
 type Metrics struct {
-	Rooms        *prometheus.CounterVec // op: created|archived|ttl_archived|purged
-	Participants *prometheus.CounterVec // op: join|leave
-	Messages     *prometheus.CounterVec // kind x scope (global|dm)
-	Polls        prometheus.Counter
-	Waits        *prometheus.CounterVec // long-poll outcome: immediate|hit|timeout|cancel
-	ActiveRooms  prometheus.Gauge
+	Rooms         *prometheus.CounterVec // op: created|archived|ttl_archived|purged
+	Participants  *prometheus.CounterVec // op: join|leave
+	Messages      *prometheus.CounterVec // kind x scope (global|dm)
+	Polls         prometheus.Counter
+	Waits         *prometheus.CounterVec // long-poll outcome: immediate|hit|timeout|cancel
+	ActiveRooms   prometheus.Gauge
+	StoreDuration *prometheus.HistogramVec // operation: per store op
+	StoreErrors   *prometheus.CounterVec   // operation: per store op (excludes not-found)
+	SweeperRuns   prometheus.Counter
+	SweeperErrors *prometheus.CounterVec // phase: archive|purge|count
 }
 
 // NewMetrics registers and returns the chat metrics on reg.
@@ -27,7 +31,17 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "chat_poll_waits_total", Help: "Long-poll waits by outcome."}, []string{"outcome"}),
 		ActiveRooms: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "chat_active_rooms", Help: "Active chat rooms (sampled by the sweeper)."}),
+		StoreDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "chat_store_duration_seconds", Help: "Duration of chat store operations.",
+			Buckets: prometheus.DefBuckets}, []string{"operation"}),
+		StoreErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "chat_store_errors_total", Help: "Chat store operation failures (excludes not-found)."}, []string{"operation"}),
+		SweeperRuns: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "chat_sweeper_runs_total", Help: "TTL/purge sweeper executions."}),
+		SweeperErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "chat_sweeper_errors_total", Help: "Sweeper failures by phase."}, []string{"phase"}),
 	}
-	reg.MustRegister(m.Rooms, m.Participants, m.Messages, m.Polls, m.Waits, m.ActiveRooms)
+	reg.MustRegister(m.Rooms, m.Participants, m.Messages, m.Polls, m.Waits, m.ActiveRooms,
+		m.StoreDuration, m.StoreErrors, m.SweeperRuns, m.SweeperErrors)
 	return m
 }

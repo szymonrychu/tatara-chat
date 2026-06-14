@@ -16,7 +16,7 @@ func TestRoomLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	rm, err := s.CreateRoom(ctx, "stream-x", "orchestrator")
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestParticipantLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	rm, err := s.CreateRoom(ctx, "stream-y", "orchestrator")
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestMessagesPollLog(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	rm, _ := s.CreateRoom(ctx, "stream-z", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
@@ -116,7 +116,7 @@ func TestPollDrainsOverPages(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.Limits{MaxPollBatch: 3, LogLimitDefault: 500, LogLimitMax: 1000})
+	s := chat.NewStore(db, chat.Limits{MaxPollBatch: 3, LogLimitDefault: 500, LogLimitMax: 1000}, nil)
 
 	rm, _ := s.CreateRoom(ctx, "drain", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
@@ -158,7 +158,7 @@ func TestLogPagination(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.Limits{MaxPollBatch: 500, LogLimitDefault: 2, LogLimitMax: 3})
+	s := chat.NewStore(db, chat.Limits{MaxPollBatch: 500, LogLimitDefault: 2, LogLimitMax: 3}, nil)
 
 	rm, _ := s.CreateRoom(ctx, "page", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
@@ -197,7 +197,7 @@ func TestArchiveExpired(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	idle, _ := s.CreateRoom(ctx, "idle", "orchestrator")
 	fresh, _ := s.CreateRoom(ctx, "fresh", "orchestrator")
@@ -227,7 +227,7 @@ func TestArchiveRoomWritesNotice(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	manual, _ := s.CreateRoom(ctx, "manual", "orchestrator")
 	require.NoError(t, s.ArchiveRoom(ctx, manual.ID))
@@ -264,7 +264,7 @@ func TestArchiveExpiredKeepsActiveRoom(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	rm, _ := s.CreateRoom(ctx, "busy", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
@@ -288,7 +288,7 @@ func TestArchiveExpiredMaxAgeCap(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	rm, _ := s.CreateRoom(ctx, "zombie", "orchestrator")
 	// Old room, but activity is recent so the idle TTL alone would keep it.
@@ -315,7 +315,7 @@ func TestPurgeArchived(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	old, _ := s.CreateRoom(ctx, "old", "orchestrator")
 	a, _ := s.AddParticipant(ctx, old.ID, "a", "implementer")
@@ -361,7 +361,7 @@ func TestConcurrentPollNoDup(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 	rm, _ := s.CreateRoom(ctx, "race", "orchestrator")
 	a, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
 	for i := 0; i < 20; i++ {
@@ -384,7 +384,7 @@ func TestAddMessageRejectsForeignTarget(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 	r1, _ := s.CreateRoom(ctx, "r1", "orchestrator")
 	r2, _ := s.CreateRoom(ctx, "r2", "orchestrator")
 	a, _ := s.AddParticipant(ctx, r1.ID, "a", "implementer")
@@ -402,7 +402,7 @@ func TestCountActiveRooms(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 
 	_, _ = s.CreateRoom(ctx, "a", "orchestrator")
 	r2, _ := s.CreateRoom(ctx, "b", "orchestrator")
@@ -417,7 +417,7 @@ func TestPollDeliversSystemNotice(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.DefaultLimits())
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
 	rm, _ := s.CreateRoom(ctx, "old", "orchestrator")
 	p, _ := s.AddParticipant(ctx, rm.ID, "a", "implementer")
 	_, err := db.Exec(`UPDATE chat_rooms SET last_activity_at = NOW() - INTERVAL '48 hours' WHERE id = $1`, rm.ID)

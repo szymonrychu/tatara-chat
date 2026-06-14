@@ -37,6 +37,24 @@ jobs:
           cache: true
       - run: mise run test
 
+  chart-validate:
+    runs-on: tatara-chat
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: build deps, lint and render chart
+        run: |
+          NAME="$(basename "$(ls -d charts/*/)")"
+          helm dependency build "charts/$NAME"
+          helm lint "charts/$NAME"
+          # Render with defaults, then with the opt-in templates that the
+          # defaults never exercise (ingress, networkPolicy), so a break in
+          # those paths is caught before it reaches main.
+          helm template release "charts/$NAME" >/dev/null
+          helm template release "charts/$NAME" \
+            --set ingress.enabled=true --set ingress.host=chat.example.com \
+            --set networkPolicy.enabled=true >/dev/null
+
   build:
     runs-on: tatara-chat
     needs: [secscan, lint, test]
@@ -67,7 +85,7 @@ jobs:
   image:
     if: ${{ github.event_name == 'push' }}
     runs-on: tatara-chat
-    needs: [secscan, lint, test, build, smoke]
+    needs: [secscan, lint, test, build, smoke, chart-validate]
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}
@@ -99,6 +117,7 @@ jobs:
           SHORT_SHA="${GITHUB_SHA:0:7}"
           VERSION="$(git describe --tags --always --dirty)"
           NAME="$(basename "$(ls -d charts/*/)")"
+          helm dependency build "charts/$NAME"
           helm registry login harbor.szymonrichert.pl -u "$HARBOR_USERNAME" -p "$HARBOR_PASSWORD"
           helm package "charts/$NAME" --version "0.0.0-${SHORT_SHA}" --app-version "${VERSION}"
           helm push "${NAME}-0.0.0-${SHORT_SHA}.tgz" oci://harbor.szymonrichert.pl/charts

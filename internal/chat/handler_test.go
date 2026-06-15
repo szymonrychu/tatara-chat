@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/szymonrychu/tatara-chat/internal/chat"
@@ -533,4 +534,28 @@ func TestListRoomsRejectsBadCursor(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// TestPollNoWaitIncrementsNowait verifies that a non-long-poll poll (wait<=0)
+// increments the Waits counter with outcome="nowait" (finding 6).
+func TestPollNoWaitIncrementsNowait(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	reg := prometheus.NewRegistry()
+	lp := chat.LongPollLimits{MaxWait: 200 * time.Millisecond, Interval: 5 * time.Millisecond}
+	m := chat.NewMetrics(reg)
+	h := chat.NewHandler(f, m, chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	// No ?wait param -> wait<=0, should increment "nowait"
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	got := testutil.ToFloat64(m.Waits.WithLabelValues("nowait"))
+	require.Equal(t, float64(1), got, "nowait counter must be 1 for a non-long-poll")
 }

@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/szymonrychu/tatara-chat/internal/auth"
 )
 
 // routePattern returns the chi-matched templated route (e.g. "/rooms/{id}/messages")
@@ -73,16 +76,24 @@ func Recover(next http.Handler) http.Handler {
 }
 
 // AccessLog returns a middleware that logs each request using the given slog.Logger.
+// "route" is the bounded chi route pattern; "path" is the raw URL path. If auth
+// claims are present in the context (i.e. the request passed through the auth
+// middleware) the user subject is included as "user".
 func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w, status: 200}
 			next.ServeHTTP(rec, r)
+			user := ""
+			if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
+				user = claims.Subject
+			}
 			logger.Info("http",
 				"request_id", RequestIDFromContext(r.Context()),
-				"route", r.URL.Path,
-				"route_pattern", routePattern(r),
+				"user", user,
+				"route", routePattern(r),
+				"path", r.URL.Path,
 				"method", r.Method,
 				"status", rec.status,
 				"duration_ms", time.Since(start).Milliseconds(),
@@ -128,7 +139,7 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(rec, r)
 		route := routePattern(r)
-		m.reqTotal.WithLabelValues(route, r.Method, http.StatusText(rec.status)).Inc()
+		m.reqTotal.WithLabelValues(route, r.Method, strconv.Itoa(rec.status)).Inc()
 		m.reqDur.WithLabelValues(route).Observe(time.Since(start).Seconds())
 	})
 }

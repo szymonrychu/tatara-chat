@@ -1,9 +1,13 @@
 package httpapi_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -34,6 +38,65 @@ func TestHealthzAndAuthGate(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rooms", nil))
 	require.Equal(t, http.StatusUnauthorized, w.Code)
+}
+
+// TestAccessLogUsesTemplatedRoute verifies that the access log records the bounded
+// route pattern under "route" and the raw URL under "path" (finding 3+5).
+func TestAccessLogUsesTemplatedRoute(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	const uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+	r := httpapi.NewRouter(httpapi.Config{
+		Logger:   logger,
+		Registry: prometheus.NewRegistry(),
+		Chat: func(rt chi.Router) {
+			rt.Get("/rooms/{id}/messages", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		},
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rooms/"+uuid+"/messages", nil))
+
+	var rec map[string]any
+	line := strings.TrimSpace(buf.String())
+	require.NotEmpty(t, line, "expected at least one log line")
+	// find the http access log line
+	for _, l := range strings.Split(line, "\n") {
+		if strings.Contains(l, `"http"`) {
+			require.NoError(t, json.Unmarshal([]byte(l), &rec))
+			break
+		}
+	}
+	require.NotNil(t, rec, "no http log line found")
+	require.Equal(t, "/rooms/{id}/messages", rec["route"], "route must be bounded pattern")
+	require.Equal(t, "/rooms/"+uuid+"/messages", rec["path"], "path must be raw URL")
+	// route_pattern key must not appear (it was the old duplicate field)
+	_, hasOldField := rec["route_pattern"]
+	require.False(t, hasOldField, "route_pattern field must be removed")
+}
+
+// TestMetricsStatusLabelIsNumeric verifies the Prometheus status label uses the
+// numeric code, not http.StatusText (finding 4).
+func TestMetricsStatusLabelIsNumeric(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/rooms/{id}", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+			})
+		},
+	})
+	const uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rooms/"+uuid, nil))
+
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body, _ := io.ReadAll(mw.Body)
+	metrics := string(body)
+
+	require.Contains(t, metrics, `status="404"`, "status label must be numeric")
+	require.NotContains(t, metrics, `status="Not Found"`, "status must not use StatusText")
 }
 
 // TestMetricsUseTemplatedRoute guards against unbounded Prometheus cardinality:

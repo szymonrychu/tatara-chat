@@ -469,7 +469,11 @@ func (h *Handler) pollWait(w http.ResponseWriter, r *http.Request) (time.Duratio
 // or cancelled wait returns an empty page, identical to a non-blocking poll.
 func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, wait time.Duration) ([]Message, string, bool, error) {
 	msgs, status, hasMore, err := h.store.Poll(ctx, roomID, participant)
-	if err != nil || wait <= 0 {
+	if err != nil {
+		return msgs, status, hasMore, err
+	}
+	if wait <= 0 {
+		h.metrics.Waits.WithLabelValues("nowait").Inc()
 		return msgs, status, hasMore, err
 	}
 	if len(msgs) > 0 {

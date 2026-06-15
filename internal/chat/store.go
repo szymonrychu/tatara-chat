@@ -212,6 +212,9 @@ func (s *Store) ArchiveRoom(ctx context.Context, id string) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("archive commit: %w", err)
 	}
+	if s.metrics != nil {
+		s.metrics.Messages.WithLabelValues("system", "global").Inc()
+	}
 	return nil
 }
 
@@ -451,6 +454,9 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (
 
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("ttl commit: %w", err)
+	}
+	if s.metrics != nil && len(ids) > 0 {
+		s.metrics.Messages.WithLabelValues("system", "global").Add(float64(len(ids)))
 	}
 	return len(ids), nil
 }

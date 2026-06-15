@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/szymonrychu/tatara-chat/internal/auth"
 	"github.com/szymonrychu/tatara-chat/internal/chat"
@@ -59,13 +61,21 @@ func buildObs(ctx context.Context, cfg config) (*slog.Logger, *prometheus.Regist
 	case "error":
 		level = slog.LevelError
 	}
-	logger := obs.NewLogger(os.Stdout, level)
-	reg := obs.PromRegistry()
-	_, stop, err := obs.TracerProvider(ctx, cfg.OTLPEndpoint, "tatara-chat")
+	o, err := obs.New(ctx, obs.Config{
+		LogWriter:    os.Stdout,
+		LogLevel:     level,
+		ServiceName:  "tatara-chat",
+		OTLPEndpoint: cfg.OTLPEndpoint,
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return logger, reg, stop, nil
+	otel.SetTracerProvider(o.Tracer)
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	))
+	return o.Logger, o.Registry, o.Shutdown, nil
 }
 
 func openDB(dsn string) (*sql.DB, error) {

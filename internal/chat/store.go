@@ -35,12 +35,32 @@ func DefaultLimits() Limits {
 
 // Store persists rooms, participants, and messages on a *sql.DB (pgx stdlib).
 type Store struct {
-	db     *sql.DB
-	limits Limits
+	db      *sql.DB
+	limits  Limits
+	metrics *Metrics
 }
 
-// NewStore creates a chat Store.
-func NewStore(db *sql.DB, limits Limits) *Store { return &Store{db: db, limits: limits} }
+// NewStore creates a chat Store. metrics may be nil (store ops then run
+// uninstrumented).
+func NewStore(db *sql.DB, limits Limits, metrics *Metrics) *Store {
+	return &Store{db: db, limits: limits, metrics: metrics}
+}
+
+// observe records the duration of a store operation and, on a real failure,
+// increments the error counter. ErrNotFound and ErrRoomArchived are expected
+// outcomes (they map to 404/409), not failures, so they are excluded. Call as
+// a deferred statement with a named error return:
+//
+//	func (s *Store) Foo(...) (_ T, err error) { defer s.observe("foo", time.Now(), &err); ... }
+func (s *Store) observe(op string, start time.Time, err *error) {
+	if s.metrics == nil {
+		return
+	}
+	s.metrics.StoreDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
+	if e := *err; e != nil && !errors.Is(e, ErrNotFound) && !errors.Is(e, ErrRoomArchived) {
+		s.metrics.StoreErrors.WithLabelValues(op).Inc()
+	}
+}
 
 // CreateRoom inserts a new active room.
 func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, error) {
@@ -272,7 +292,8 @@ func (s *Store) ListParticipants(ctx context.Context, roomID string) ([]Particip
 // AddMessage appends a message to a room. The author must be an active
 // participant of the room; the author's display name is denormalized onto the
 // row. Archived rooms are rejected.
-func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target *string, kind, body string) (Message, error) {
+func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target *string, kind, body string) (_ Message, err error) {
+	defer s.observe("add_message", time.Now(), &err)
 	rm, err := s.GetRoom(ctx, roomID)
 	if err != nil {
 		return Message{}, err
@@ -318,7 +339,8 @@ func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target 
 // LIMIT before filterVisible. hasMore is true when the cap was reached, so a
 // caller drains the rest by polling again immediately. A capped page may
 // return fewer than the cap visible messages while still advancing the cursor.
-func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Message, string, bool, error) {
+func (s *Store) Poll(ctx context.Context, roomID, participantID string) (_ []Message, _ string, _ bool, err error) {
+	defer s.observe("poll", time.Now(), &err)
 	rm, err := s.GetRoom(ctx, roomID)
 	if err != nil {
 		return nil, "", false, err
@@ -388,7 +410,8 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) ([]Messa
 // older than maxAge from creation regardless of activity, an absolute safety
 // cap against rooms kept alive by a stuck poller. Writes a system notice into
 // each and returns the count archived. Runs in one transaction.
-func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (int, error) {
+func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (_ int, err error) {
+	defer s.observe("archive_expired", time.Now(), &err)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("ttl begin tx: %w", err)

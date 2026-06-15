@@ -65,9 +65,15 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	if s.metrics != nil {
+		s.metrics.SweeperRuns.Inc()
+	}
 	n, err := s.store.ArchiveExpired(ctx, s.ttl, s.maxAge)
 	if err != nil {
 		s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
+		if s.metrics != nil {
+			s.metrics.SweeperErrors.WithLabelValues("archive").Inc()
+		}
 		return
 	}
 	if n > 0 {
@@ -78,6 +84,9 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 	}
 	if p, err := s.store.PurgeArchived(ctx, s.retention); err != nil {
 		s.log.WarnContext(ctx, "chat: purge sweep failed", "error", err)
+		if s.metrics != nil {
+			s.metrics.SweeperErrors.WithLabelValues("purge").Inc()
+		}
 	} else if p > 0 {
 		s.log.InfoContext(ctx, "chat: purge sweep", "purged", p)
 		if s.metrics != nil {
@@ -89,6 +98,7 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 			s.metrics.ActiveRooms.Set(float64(active))
 		} else {
 			s.log.WarnContext(ctx, "chat: active-room sample failed", "error", err)
+			s.metrics.SweeperErrors.WithLabelValues("count").Inc()
 		}
 	}
 }

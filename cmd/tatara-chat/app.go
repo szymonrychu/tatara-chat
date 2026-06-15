@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -21,20 +22,28 @@ import (
 )
 
 type app struct {
-	log     *slog.Logger
-	reg     *prometheus.Registry
-	db      *sql.DB
-	sweeper *chat.Sweeper
-	cancel  context.CancelFunc
-	server  *http.Server
-	stopOTL func(context.Context) error
+	log          *slog.Logger
+	reg          *prometheus.Registry
+	db           *sql.DB
+	sweeper      *chat.Sweeper
+	cancel       context.CancelFunc
+	serverCancel context.CancelFunc
+	server       *http.Server
+	stopOTL      func(context.Context) error
 }
 
 func (a *app) shutdown(ctx context.Context) error {
+	// Cancel the server's base context first so in-flight long-polls observe
+	// ctx.Done() and return promptly, then drain the now-fast connections.
+	if a.serverCancel != nil {
+		a.serverCancel()
+	}
 	shutdownCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if a.server != nil {
-		_ = a.server.Shutdown(shutdownCtx)
+		if err := a.server.Shutdown(shutdownCtx); err != nil {
+			a.log.Error("http server shutdown", "error", err)
+		}
 	}
 	if a.cancel != nil {
 		a.cancel()
@@ -133,10 +142,16 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		Verify:     auth.Middleware(verifier),
 		Logger:     logger,
 		Registry:   reg,
-		ReadyCheck: readyzFunc(db),
+		ReadyCheck: readyzFunc(db, logger),
 	})
 
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(_ net.Listener) context.Context { return srvCtx },
+	}
 
-	return &app{log: logger, reg: reg, db: db, sweeper: sweeper, cancel: cancel, server: srv, stopOTL: stop}, nil
+	return &app{log: logger, reg: reg, db: db, sweeper: sweeper, cancel: cancel, serverCancel: srvCancel, server: srv, stopOTL: stop}, nil
 }

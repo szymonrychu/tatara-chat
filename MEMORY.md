@@ -5,6 +5,28 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-15 - **`helm dependency build` needs the cnpg HTTP repo added first
+  (issue #26, pipeline fix).** Both the `chart-validate` job and the push-only
+  `chart` job call `helm dependency build` without registering the classic
+  (non-OCI) cnpg repo, so helm 4 fails with "no repository definition for
+  https://cloudnative-pg.github.io/charts". Added
+  `helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts` before
+  each `helm dependency build`. Reproduced and verified locally with helm 4.2.1:
+  package without dep build fails ("missing in charts/ directory: cluster");
+  repo add -> dep build -> lint -> template (defaults and ingress/networkPolicy)
+  -> package all pass. The downloaded `cluster-*.tgz` is gitignored, so the diff
+  stays ci.yml-only.
+- 2026-06-15 - **main's CI chart job was always red; PRs never caught it
+  (issue #26).** `helm package` failed with "found in Chart.yaml, but missing in
+  charts/ directory: cluster" because the cnpg `cluster` subchart tgz is
+  gitignored and CI never ran `helm dependency build` before packaging. Two
+  fixes: (1) `chart` (push-only) packaging now runs `helm dependency build`
+  first; (2) added a `chart-validate` job that runs on PRs and pushes (dep build
+  + `helm lint` + `helm template` with defaults and with ingress/networkPolicy
+  enabled) and gates `image`, so a chart break is caught before merge instead of
+  surfacing only on main after the MR is in. Chart packaging stayed push-only;
+  validation is the PR-side safeguard. The "agent owning the merged MR keeps main
+  green" requirement is met by failing the PR, not just the post-merge push.
 - 2026-06-14 - **mise toolchain: helm via mise shim, not homebrew.** `.mise.toml` pins `helm = "4.2.1"` with `min_version = "2026.6.3"`. `HELM_BIN` and `HELM_UNITTEST_BIN` in the Makefile now use the bare `helm` shim (resolved by mise on PATH); the old homebrew `/opt/homebrew/bin/helm` fallback and the stale helm 3.16/unittest-plugin comment block are removed. CI `lint`/`test`/`build`/`smoke` jobs install `build-essential` (provides `make` + `gcc`) before `jdx/mise-action@v2`.
 - 2026-06-13 - **NetworkPolicy is opt-in and port-based, not selector-based
   (issue #7).** `networkPolicy.enabled` (default false) so no live deploy breaks

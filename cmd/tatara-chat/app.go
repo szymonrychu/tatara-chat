@@ -104,7 +104,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 	}, chat.LongPollLimits{
 		MaxWait:  cfg.MaxPollWait,
 		Interval: cfg.PollWaitInterval,
-	})
+	}, logger)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	sweeper := chat.NewSweeper(store, cfg.RoomTTL, cfg.RoomMaxAge, cfg.RoomRetention, cfg.SweepInterval, logger, metrics)

@@ -1,7 +1,10 @@
 package chat_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,12 +127,22 @@ func (f *fakeStore) Log(_ context.Context, roomID string, _, _ int64) ([]chat.Me
 }
 
 func newTestRouter(f *fakeStore) http.Handler {
+	r, _ := newTestRouterWithLogs(f)
+	return r
+}
+
+// newTestRouterWithLogs builds the router with a JSON logger writing into the
+// returned buffer, so tests can assert the INFO business-action records that
+// the mutating handlers emit (hard rule 12).
+func newTestRouterWithLogs(f *fakeStore) (http.Handler, *bytes.Buffer) {
 	// Fast long-poll bounds so blocking-wait tests resolve in milliseconds.
 	lp := chat.LongPollLimits{MaxWait: 200 * time.Millisecond, Interval: 5 * time.Millisecond}
-	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp)
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, logger)
 	r := chi.NewRouter()
 	r.Route("/", h.Routes)
-	return r
+	return r, &buf
 }
 
 func TestCreateRoom(t *testing.T) {
@@ -423,4 +436,61 @@ func TestListRoomsInvalidStatus(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// decodeLogRecords parses the buffered newline-delimited JSON log into one map
+// per record, so a test can assert on the business-action lines.
+func decodeLogRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		out = append(out, rec)
+	}
+	return out
+}
+
+func TestCreateRoomLogsBusinessAction(t *testing.T) {
+	r, buf := newTestRouterWithLogs(newFake())
+	req := httptest.NewRequest(http.MethodPost, "/rooms", strings.NewReader(`{"name":"stream-1","created_by":"orchestrator"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+
+	recs := decodeLogRecords(t, buf)
+	require.Len(t, recs, 1)
+	rec := recs[0]
+	require.Equal(t, "INFO", rec["level"])
+	require.Equal(t, "chat: room_created", rec["msg"])
+	require.Equal(t, "room_created", rec["action"])
+	require.NotEmpty(t, rec["resource_id"])
+	require.Equal(t, "orchestrator", rec["created_by"])
+	require.Contains(t, rec, "request_id")
+	require.Contains(t, rec, "user")
+}
+
+func TestSendMessageLogsBusinessAction(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "impl-1", "implementer")
+	r, buf := newTestRouterWithLogs(f)
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages",
+		strings.NewReader(`{"participant_id":"`+p.ID+`","body":"hello"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+
+	recs := decodeLogRecords(t, buf)
+	require.Len(t, recs, 1)
+	rec := recs[0]
+	require.Equal(t, "INFO", rec["level"])
+	require.Equal(t, "chat: message_sent", rec["msg"])
+	require.Equal(t, "message_sent", rec["action"])
+	require.Equal(t, rm.ID, rec["resource_id"])
+	require.Equal(t, p.ID, rec["participant_id"])
+	require.Equal(t, "global", rec["scope"])
 }

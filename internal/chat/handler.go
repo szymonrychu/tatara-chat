@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/szymonrychu/tatara-chat/internal/auth"
+	"github.com/szymonrychu/tatara-chat/internal/httpapi"
 )
 
 // chatStore is the persistence surface the handler needs.
@@ -74,11 +78,33 @@ type Handler struct {
 	metrics  *Metrics
 	limits   WriteLimits
 	longPoll LongPollLimits
+	logger   *slog.Logger
 }
 
-// NewHandler creates a chat Handler.
-func NewHandler(s chatStore, m *Metrics, limits WriteLimits, longPoll LongPollLimits) *Handler {
-	return &Handler{store: s, metrics: m, limits: limits, longPoll: longPoll}
+// NewHandler creates a chat Handler. A nil logger falls back to slog.Default
+// (mirroring NewSweeper).
+func NewHandler(s chatStore, m *Metrics, limits WriteLimits, longPoll LongPollLimits, log *slog.Logger) *Handler {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Handler{store: s, metrics: m, limits: limits, longPoll: longPoll, logger: log}
+}
+
+// logAction emits one INFO business-action record (hard rule 12) for a
+// successful mutating handler. It always carries the request-scoped request_id
+// and authenticated user (empty when auth is disabled), then the
+// action-specific fields the caller appends (resource_id and friends).
+func (h *Handler) logAction(ctx context.Context, action string, args ...any) {
+	user := ""
+	if claims, ok := auth.ClaimsFromContext(ctx); ok {
+		user = claims.Subject
+	}
+	fields := append([]any{
+		"request_id", httpapi.RequestIDFromContext(ctx),
+		"user", user,
+		"action", action,
+	}, args...)
+	h.logger.InfoContext(ctx, "chat: "+action, fields...)
 }
 
 // limitBody wraps the request body so a payload larger than max bytes is
@@ -144,6 +170,7 @@ func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.metrics.Rooms.WithLabelValues("created").Inc()
+	h.logAction(r.Context(), "room_created", "resource_id", rm.ID, "created_by", rm.CreatedBy)
 	WriteJSON(w, http.StatusCreated, rm)
 }
 
@@ -204,6 +231,7 @@ func (h *Handler) archiveRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.metrics.Rooms.WithLabelValues("archived").Inc()
+	h.logAction(r.Context(), "room_archived", "resource_id", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -251,6 +279,7 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.metrics.Participants.WithLabelValues("join").Inc()
+	h.logAction(r.Context(), "participant_joined", "resource_id", id, "participant_id", p.ID, "role", p.Role)
 	WriteJSON(w, http.StatusCreated, p)
 }
 
@@ -294,6 +323,7 @@ func (h *Handler) removeParticipant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.metrics.Participants.WithLabelValues("leave").Inc()
+	h.logAction(r.Context(), "participant_left", "resource_id", id, "participant_id", pid)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -362,6 +392,11 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		scope = "dm"
 	}
 	h.metrics.Messages.WithLabelValues(m.Kind, scope).Inc()
+	fields := []any{"resource_id", id, "message_id", m.ID, "participant_id", req.ParticipantID, "kind", m.Kind, "scope", scope}
+	if m.TargetID != nil {
+		fields = append(fields, "target", *m.TargetID)
+	}
+	h.logAction(r.Context(), "message_sent", fields...)
 	WriteJSON(w, http.StatusCreated, m)
 }
 

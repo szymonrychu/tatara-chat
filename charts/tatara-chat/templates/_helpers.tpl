@@ -78,6 +78,8 @@ POLL_WAIT_INTERVAL: {{ .Values.pollWaitInterval | quote }}
 MAX_POLL_BATCH: {{ .Values.maxPollBatch | quote }}
 LOG_LIMIT_DEFAULT: {{ .Values.logLimitDefault | quote }}
 LOG_LIMIT_MAX: {{ .Values.logLimitMax | quote }}
+LIST_ROOMS_LIMIT_DEFAULT: {{ .Values.listRoomsLimitDefault | quote }}
+LIST_ROOMS_LIMIT_MAX: {{ .Values.listRoomsLimitMax | quote }}
 MAX_MESSAGE_BYTES: {{ .Values.maxMessageBytes | quote }}
 MAX_NAME_LEN: {{ .Values.maxNameLen | quote }}
 LOG_LEVEL: {{ .Values.logLevel | quote }}

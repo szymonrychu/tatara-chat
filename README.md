@@ -32,7 +32,7 @@ participant sees global messages plus DMs to or from itself.
 
 ```
 POST   /rooms                          {name, created_by}            -> 201 {id,...}
-GET    /rooms?status=active|archived                                 -> {rooms,count}
+GET    /rooms?status=active|archived[&after={cursor}&limit={n}]      -> {rooms,count,next}
 GET    /rooms/{id}                                                   -> {room, participants}
 DELETE /rooms/{id}                      (close/archive)              -> 204
 POST   /rooms/{id}/participants         {name, role}                 -> 201 {id,...}
@@ -43,13 +43,17 @@ GET    /rooms/{id}/messages?participant={uuid}[&wait={dur}]  (poll, advances cur
 GET    /rooms/{id}/log?after={id}&limit={n}                          -> {messages,count,next}
 ```
 
-Polls and `/log` are bounded. A poll returns at most `MAX_POLL_BATCH`
+Every list path is bounded. A poll returns at most `MAX_POLL_BATCH`
 messages; `has_more=true` means the cap was hit, so poll again immediately to
 drain the rest (the cursor has already advanced, so there is no loss or
 duplication). `/log` returns at most `limit` messages (default
 `LOG_LIMIT_DEFAULT`, capped at `LOG_LIMIT_MAX`) with id greater than `after`;
 `next` is the id to pass as the following page's `after`, or `0` on the last
-page.
+page. `/rooms` returns at most `limit` rooms newest first (default
+`LIST_ROOMS_LIMIT_DEFAULT`, capped at `LIST_ROOMS_LIMIT_MAX`) on a
+`(created_at, id)` keyset; `next` is an opaque cursor to pass as the following
+page's `after`, or `""` on the last page. The `status` filter composes with
+paging.
 
 A poll optionally long-polls: `?wait={dur}` (a Go duration like `30s`) blocks
 the request until a visible message arrives, then returns it. When no message
@@ -97,6 +101,8 @@ All via env (the chart maps camelCase values to these):
 | `MAX_POLL_BATCH` | `500` | max messages per poll; `has_more` flags a capped page |
 | `LOG_LIMIT_DEFAULT` | `500` | `/log` page size when `?limit` is omitted |
 | `LOG_LIMIT_MAX` | `1000` | hard cap on a `/log` page size |
+| `LIST_ROOMS_LIMIT_DEFAULT` | `100` | `/rooms` page size when `?limit` is omitted |
+| `LIST_ROOMS_LIMIT_MAX` | `1000` | hard cap on a `/rooms` page size |
 | `MAX_MESSAGE_BYTES` | `16384` | max length of a message `body` in bytes; over-limit writes return `400` |
 | `MAX_NAME_LEN` | `256` | max length of a room or participant `name` in bytes; over-limit writes return `400` |
 | `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |

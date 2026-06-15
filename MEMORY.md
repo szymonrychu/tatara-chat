@@ -90,3 +90,10 @@ Format: `YYYY-MM-DD - decision/finding`
   carry nullable author_id so TTL/system notices need no synthetic
   participant. Spec: docs/superpowers/specs/2026-06-05-tatara-chat-design.md
   in the parent tatara repo.
+- 2026-06-15 - **Issue #25 shipped.** chat.Handler now logs the five mutating
+  ops at INFO (rule 12): room_created/archived, participant_joined/left,
+  message_sent, each with request_id/user/action/resource_id. Field is named
+  `logger` (not `log` as the issue proposed) because Handler.log is already the
+  read-endpoint method. logAction() reads user via auth.ClaimsFromContext and
+  request_id via httpapi.RequestIDFromContext. Reads (poll/log) stay metric-only
+  by design; access-log middleware `user` enrichment left out of scope.

@@ -71,9 +71,11 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 	}
 	n, err := s.store.ArchiveExpired(ctx, s.ttl, s.maxAge)
 	if err != nil {
-		s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
-		if s.metrics != nil {
-			s.metrics.SweeperErrors.WithLabelValues("archive").Inc()
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
+			if s.metrics != nil {
+				s.metrics.SweeperErrors.WithLabelValues("archive").Inc()
+			}
 		}
 		return
 	}

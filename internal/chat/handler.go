@@ -489,11 +489,12 @@ func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, 
 		select {
 		case <-ctx.Done():
 			h.metrics.Waits.WithLabelValues("cancel").Inc()
-			// Final refresh using background context so the cancelled request
-			// still returns a fresh room_status to the caller.
-			if fresh, s2, hm2, e2 := h.store.Poll(context.Background(), roomID, participant); e2 == nil {
-				return fresh, s2, hm2, nil
-			}
+			// The client is gone (disconnect or server shutdown): do NOT issue a
+			// final Poll. A Poll on a detached/background context would advance
+			// the participant cursor over any message that just arrived while the
+			// response is discarded, silently losing that message; it would also
+			// run unbounded DB work right as the server is draining. Return the
+			// last empty page, preserving the loss-free re-poll invariant.
 			return msgs, status, hasMore, nil
 		case <-deadline.C:
 			h.metrics.Waits.WithLabelValues("timeout").Inc()

@@ -536,6 +536,82 @@ func TestListRoomsRejectsBadCursor(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
+// TestSendMessageRejectsSystemKind verifies that kind="system" is rejected on
+// the user-facing send path (finding 1).
+func TestSendMessageRejectsSystemKind(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := `{"participant_id":"` + p.ID + `","kind":"system","body":"fake close"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "invalid kind")
+}
+
+// statusShiftStore is a fakeStore variant that reports "active" on the first
+// Poll call and "archived" on all subsequent calls, simulating a room archived
+// while a long-poll waits. Used to verify finding 4: the timeout branch must
+// return a fresh room_status, not the stale "active" from the initial poll.
+type statusShiftStore struct {
+	*fakeStore
+	pollCalls int
+}
+
+func (s *statusShiftStore) Poll(ctx context.Context, roomID, id string) ([]chat.Message, string, bool, error) {
+	s.pollCalls++
+	status := "active"
+	if s.pollCalls > 1 {
+		status = "archived"
+	}
+	// return empty messages so the long-poll keeps waiting
+	return nil, status, false, nil
+}
+
+// TestPollTimeoutRefreshesStatus verifies that the timeout/cancel branch of
+// pollWithWait returns a fresh room_status (finding 4). We use a very long
+// interval so the ticker never fires, then cancel the context immediately after
+// the first poll. Without the fix the ctx.Done branch returns the stale
+// status from the first (immediate) poll; with the fix it does one final Poll.
+func TestPollTimeoutRefreshesStatus(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	ss := &statusShiftStore{fakeStore: f}
+
+	// Interval is 1h so the ticker never fires; MaxWait is long too so deadline
+	// does not fire before we cancel.
+	lp := chat.LongPollLimits{MaxWait: 30 * time.Second, Interval: time.Hour}
+	h := chat.NewHandler(ss, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	// Create a cancellable request; cancel after a short delay so the request
+	// enters the wait loop, then cancel before any ticker fires.
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=30s", nil).
+		WithContext(ctx)
+	w := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		r.ServeHTTP(w, req)
+		close(done)
+	}()
+	// Give the goroutine time to issue the first Poll and enter the select loop.
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-done
+
+	require.Equal(t, http.StatusOK, w.Code)
+	// The first poll returned "active"; the final refresh poll on cancel must
+	// return "archived".
+	require.Contains(t, w.Body.String(), `"room_status":"archived"`)
+}
+
 // TestPollNoWaitIncrementsNowait verifies that a non-long-poll poll (wait<=0)
 // increments the Waits counter with outcome="nowait" (finding 6).
 func TestPollNoWaitIncrementsNowait(t *testing.T) {

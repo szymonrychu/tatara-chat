@@ -5,6 +5,7 @@ Format: `YYYY-MM-DD - decision/finding`
 
 ---
 
+- 2026-06-15 - **audit-fixes (issue B3-chat, internal/chat).** (1) kind="system" dropped from validKinds on the user-facing send path - system is store-internal only; (2) Poll's GetRoom eliminated: participant-lock query now JOINs chat_rooms and returns room status from within the same tx, fixing toctou and the N+1 per poll; (3) pollWithWait timeout/cancel branches now do a final store.Poll to return a fresh room_status; (4) cursor-advance UPDATE gained `AND left_at IS NULL` to match the locking SELECT predicate; (5) RowsAffected() errors are no longer discarded in ArchiveRoom/RemoveParticipant/PurgeArchived; (6) rows.Err() wrapped in ListRooms/ListParticipants/Log; (7) sweeper suppresses WARN for context.Canceled/DeadlineExceeded on purge/count mid-shutdown; (8) **ListRooms unfiltered sort tradeoff**: the `(status, created_at DESC, id DESC)` composite index cannot serve unfiltered ORDER BY (no leading status), so an unfiltered ListRooms does a full sort. Table is bounded by ROOM_RETENTION (default 30d) but the scan is O(rooms) not O(page); added a dedicated `(created_at DESC, id DESC)` index in migration 0004 to cover the unfiltered ordered scan and keep the common filtered case on the existing composite index.
 - 2026-06-15 - **`helm dependency build` needs the cnpg HTTP repo added first
   (issue #26, pipeline fix).** Both the `chart-validate` job and the push-only
   `chart` job call `helm dependency build` without registering the classic

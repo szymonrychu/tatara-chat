@@ -34,7 +34,7 @@ type chatStore interface {
 
 var (
 	validRoles = []string{"orchestrator", "implementer", "reviewer", "human"}
-	validKinds = []string{"message", "system"}
+	validKinds = []string{"message"}
 )
 
 // bodyMargin is the slack added to a field-length cap when sizing the
@@ -372,7 +372,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		kind = "message"
 	}
 	if !slices.Contains(validKinds, kind) {
-		WriteError(w, http.StatusBadRequest, "invalid kind", "kind", "kind must be message or system")
+		WriteError(w, http.StatusBadRequest, "invalid kind", "kind", "kind must be message")
 		return
 	}
 	if req.Target != nil {
@@ -489,9 +489,18 @@ func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, 
 		select {
 		case <-ctx.Done():
 			h.metrics.Waits.WithLabelValues("cancel").Inc()
+			// Final refresh using background context so the cancelled request
+			// still returns a fresh room_status to the caller.
+			if fresh, s2, hm2, e2 := h.store.Poll(context.Background(), roomID, participant); e2 == nil {
+				return fresh, s2, hm2, nil
+			}
 			return msgs, status, hasMore, nil
 		case <-deadline.C:
 			h.metrics.Waits.WithLabelValues("timeout").Inc()
+			// Final refresh to return a current room_status after the wait.
+			if fresh, s2, hm2, e2 := h.store.Poll(ctx, roomID, participant); e2 == nil {
+				return fresh, s2, hm2, nil
+			}
 			return msgs, status, hasMore, nil
 		case <-ticker.C:
 			msgs, status, hasMore, err = h.store.Poll(ctx, roomID, participant)

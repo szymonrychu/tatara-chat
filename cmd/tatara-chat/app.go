@@ -99,7 +99,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		LogLimitMax:      cfg.LogLimitMax,
 		ListRoomsDefault: cfg.ListRoomsDefault,
 		ListRoomsMax:     cfg.ListRoomsMax,
-	})
+	}, metrics)
 	handler := chat.NewHandler(store, metrics, chat.WriteLimits{
 		MaxMessageBytes: cfg.MaxMessageBytes,
 		MaxNameLen:      cfg.MaxNameLen,

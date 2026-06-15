@@ -9,7 +9,7 @@ imagePullSecrets: []
 replicaCount: 1
 
 httpAddr: ":8080"
-oidcIssuer: "https://auth.szymonrichert.pl/realms/master"
+oidcIssuer: ""
 oidcAudience: "tatara-chat"
 roomTtl: "24h"
 roomMaxAge: "0"
@@ -37,10 +37,10 @@ service:
 
 ingress:
   enabled: false
-  className: nginx
+  className: ""
   host: ""
   path: "/"
-  clusterIssuer: letsencrypt-prod
+  clusterIssuer: ""
   tlsSecretName: ""
 
 serviceMonitor:

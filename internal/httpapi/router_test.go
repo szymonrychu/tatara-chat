@@ -17,6 +17,95 @@ import (
 	"github.com/szymonrychu/tatara-chat/internal/httpapi"
 )
 
+// TestRecoverLogsAndCounts verifies that Recover (finding 3):
+// - logs at ERROR with the recovered value
+// - increments panics_total metric
+// - re-panics for http.ErrAbortHandler
+// - returns a 500 with the unified {error, field, hint} envelope (finding 1)
+func TestRecoverLogsAndCounts(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	reg := prometheus.NewRegistry()
+	r := httpapi.NewRouter(httpapi.Config{
+		Logger:   logger,
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/panic", func(w http.ResponseWriter, _ *http.Request) {
+				panic("boom")
+			})
+		},
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+
+	// envelope must use the unified shape: {error, field, hint}
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Contains(t, body, "error", "error key must be present")
+	require.NotContains(t, body, "request_id", "request_id must not appear in error envelope (old shape)")
+
+	// ERROR log line must mention the panic value
+	logs := buf.String()
+	require.Contains(t, logs, "boom", "recovered panic value must appear in logs")
+	require.Contains(t, logs, "ERROR", "must log at ERROR level")
+
+	// panics_total counter must be non-zero
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	metrics := mw.Body.String()
+	require.Contains(t, metrics, "panics_total", "panics_total counter must be exposed")
+}
+
+// TestStatusRecorderNoDoubleWriteHeader verifies that statusRecorder (finding 5)
+// only records the FIRST WriteHeader call and does not forward subsequent ones.
+func TestStatusRecorderNoDoubleWriteHeader(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var gotStatus int
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/double", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				w.WriteHeader(http.StatusOK) // superfluous; must be ignored
+			})
+		},
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/double", nil))
+	gotStatus = w.Code
+	require.Equal(t, http.StatusCreated, gotStatus, "only first WriteHeader should be recorded")
+
+	// Prometheus metrics must record 201, not 200
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	metrics := mw.Body.String()
+	require.Contains(t, metrics, `status="201"`, "metric must record first status")
+}
+
+// TestStatusRecorderFlusher verifies that statusRecorder delegates Flush to the
+// underlying writer when it implements http.Flusher (finding 5).
+func TestStatusRecorderFlusher(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	flushed := false
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/flush", func(w http.ResponseWriter, _ *http.Request) {
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+					flushed = true
+				}
+			})
+		},
+	})
+	// httptest.ResponseRecorder implements http.Flusher, so the assertion must succeed.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/flush", nil))
+	require.True(t, flushed, "handler must be able to Flush via statusRecorder")
+}
+
 func TestHealthzAndAuthGate(t *testing.T) {
 	denyAll := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

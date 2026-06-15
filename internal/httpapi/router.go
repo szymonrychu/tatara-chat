@@ -29,6 +29,7 @@ func NewRouter(cfg Config) *chi.Mux {
 	if cfg.Registry == nil {
 		cfg.Registry = prometheus.NewRegistry()
 	}
+	recoverLogger = cfg.Logger
 	metrics := NewMetrics(cfg.Registry)
 
 	r := chi.NewRouter()

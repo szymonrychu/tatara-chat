@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -55,21 +56,55 @@ func RequestID(next http.Handler) http.Handler {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (s *statusRecorder) WriteHeader(c int) {
+	if s.wroteHeader {
+		return
+	}
+	s.wroteHeader = true
 	s.status = c
 	s.ResponseWriter.WriteHeader(c)
 }
 
-// Recover is a middleware that catches panics and returns a 500 JSON error envelope.
+// Flush delegates to the underlying writer when it implements http.Flusher.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// recoverLogger is set by NewRouter so Recover can log panics.
+// Using a package-level var avoids changing the middleware signature.
+var recoverLogger = slog.Default()
+
+// recoverPanicsTotal is incremented by Recover on each caught panic.
+var recoverPanicsTotal *prometheus.CounterVec
+
+// Recover is a middleware that catches panics, logs the recovered value and
+// stack at ERROR, increments the panics_total counter, and returns a 500.
+// http.ErrAbortHandler is re-panicked so the server's own handling is preserved.
 func Recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if rec := recover(); rec != nil {
-				WriteError(w, http.StatusInternalServerError, "internal error", RequestIDFromContext(r.Context()))
+			rec := recover()
+			if rec == nil {
+				return
 			}
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			recoverLogger.ErrorContext(r.Context(), "panic recovered",
+				"request_id", RequestIDFromContext(r.Context()),
+				"panic", rec,
+				"stack", string(debug.Stack()),
+			)
+			if recoverPanicsTotal != nil {
+				recoverPanicsTotal.WithLabelValues().Inc()
+			}
+			WriteError(w, http.StatusInternalServerError, "internal error")
 		}()
 		next.ServeHTTP(w, r)
 	})
@@ -102,11 +137,12 @@ func AccessLog(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// Metrics tracks HTTP request counts, durations, and in-flight counts via Prometheus.
+// Metrics tracks HTTP request counts, durations, in-flight counts, and panics via Prometheus.
 type Metrics struct {
-	reqTotal *prometheus.CounterVec
-	reqDur   *prometheus.HistogramVec
-	inFlight prometheus.Gauge
+	reqTotal    *prometheus.CounterVec
+	reqDur      *prometheus.HistogramVec
+	inFlight    prometheus.Gauge
+	panicsTotal *prometheus.CounterVec
 }
 
 // NewMetrics creates and registers HTTP metrics with the given Prometheus registerer.
@@ -125,8 +161,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "http_in_flight",
 			Help: "In-flight HTTP requests.",
 		}),
+		panicsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "panics_total",
+			Help: "Count of panics recovered by the Recover middleware.",
+		}, []string{}),
 	}
-	reg.MustRegister(m.reqTotal, m.reqDur, m.inFlight)
+	reg.MustRegister(m.reqTotal, m.reqDur, m.inFlight, m.panicsTotal)
+	// Wire to the package-level var used by the Recover middleware.
+	recoverPanicsTotal = m.panicsTotal
 	return m
 }
 

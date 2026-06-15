@@ -134,7 +134,7 @@ func (s *Store) ListRooms(ctx context.Context, status, after string, limit int64
 		out = append(out, rm)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("list rooms rows: %w", err)
 	}
 	var next string
 	if int64(len(out)) == limit {
@@ -200,7 +200,10 @@ func (s *Store) ArchiveRoom(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("archive room: %w", err)
 	}
-	n, _ := tag.RowsAffected()
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("archive room rows affected: %w", err)
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
@@ -211,6 +214,9 @@ func (s *Store) ArchiveRoom(ctx context.Context, id string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("archive commit: %w", err)
+	}
+	if s.metrics != nil {
+		s.metrics.Messages.WithLabelValues("system", "global").Inc()
 	}
 	return nil
 }
@@ -262,7 +268,10 @@ func (s *Store) RemoveParticipant(ctx context.Context, roomID, participantID str
 	if err != nil {
 		return fmt.Errorf("remove participant: %w", err)
 	}
-	n, _ := tag.RowsAffected()
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("remove participant rows affected: %w", err)
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
@@ -286,7 +295,10 @@ func (s *Store) ListParticipants(ctx context.Context, roomID string) ([]Particip
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list participants rows: %w", err)
+	}
+	return out, nil
 }
 
 // AddMessage appends a message to a room. The author must be an active
@@ -341,10 +353,6 @@ func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target 
 // return fewer than the cap visible messages while still advancing the cursor.
 func (s *Store) Poll(ctx context.Context, roomID, participantID string) (_ []Message, _ string, _ bool, err error) {
 	defer s.observe("poll", time.Now(), &err)
-	rm, err := s.GetRoom(ctx, roomID)
-	if err != nil {
-		return nil, "", false, err
-	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -352,12 +360,19 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) (_ []Mes
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Lock the participant row and read the room status in a single query so
+	// the returned room_status and the subsequent message snapshot come from
+	// the same consistent read (fixes toctou and eliminates the extra GetRoom
+	// round-trip on the hot poll path).
 	var cursor int64
+	var roomStatus string
 	err = tx.QueryRowContext(ctx, `
-		SELECT last_seen_id FROM chat_participants
-		WHERE id = $1 AND room_id = $2 AND left_at IS NULL
-		FOR UPDATE`,
-		participantID, roomID).Scan(&cursor)
+		SELECT p.last_seen_id, r.status
+		FROM chat_participants p
+		JOIN chat_rooms r ON r.id = p.room_id
+		WHERE p.id = $1 AND p.room_id = $2 AND p.left_at IS NULL
+		FOR UPDATE OF p`,
+		participantID, roomID).Scan(&cursor, &roomStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", false, ErrNotFound
 	}
@@ -392,7 +407,7 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) (_ []Mes
 	if newCursor != cursor {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE chat_participants SET last_seen_id = $3
-			WHERE id = $1 AND room_id = $2`,
+			WHERE id = $1 AND room_id = $2 AND left_at IS NULL`,
 			participantID, roomID, newCursor); err != nil {
 			return nil, "", false, fmt.Errorf("advance cursor: %w", err)
 		}
@@ -402,7 +417,7 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) (_ []Mes
 		return nil, "", false, fmt.Errorf("poll commit: %w", err)
 	}
 	hasMore := int64(len(all)) == s.limits.MaxPollBatch
-	return filterVisible(all, participantID), rm.Status, hasMore, nil
+	return filterVisible(all, participantID), roomStatus, hasMore, nil
 }
 
 // ArchiveExpired archives active rooms that have gone idle: those whose
@@ -452,6 +467,9 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("ttl commit: %w", err)
 	}
+	if s.metrics != nil && len(ids) > 0 {
+		s.metrics.Messages.WithLabelValues("system", "global").Add(float64(len(ids)))
+	}
 	return len(ids), nil
 }
 
@@ -473,7 +491,10 @@ func (s *Store) PurgeArchived(ctx context.Context, retention time.Duration) (int
 	if err != nil {
 		return 0, fmt.Errorf("purge archived: %w", err)
 	}
-	n, _ := tag.RowsAffected()
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("purge archived rows affected: %w", err)
+	}
 	return int(n), nil
 }
 
@@ -522,7 +543,7 @@ func (s *Store) Log(ctx context.Context, roomID string, after, limit int64) ([]M
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("log rows: %w", err)
 	}
 	var next int64
 	if int64(len(out)) == limit {

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/szymonrychu/tatara-chat/internal/chat"
@@ -533,4 +535,133 @@ func TestListRoomsRejectsBadCursor(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// TestSendMessageRejectsSystemKind verifies that kind="system" is rejected on
+// the user-facing send path (finding 1).
+func TestSendMessageRejectsSystemKind(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+	body := `{"participant_id":"` + p.ID + `","kind":"system","body":"fake close"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "invalid kind")
+}
+
+// statusShiftStore is a fakeStore variant that reports "active" on the first
+// Poll call and "archived" on all subsequent calls, simulating a room archived
+// while a long-poll waits. pollCalls counts every Poll. Used to verify finding 4
+// (timeout branch refreshes status) and the cancel-branch loss-free invariant
+// (a cancelled poll must NOT issue an extra Poll that would advance the cursor).
+type statusShiftStore struct {
+	*fakeStore
+	pollCalls atomic.Int32
+}
+
+func (s *statusShiftStore) Poll(ctx context.Context, roomID, id string) ([]chat.Message, string, bool, error) {
+	n := s.pollCalls.Add(1)
+	status := "active"
+	if n > 1 {
+		status = "archived"
+	}
+	// return empty messages so the long-poll keeps waiting
+	return nil, status, false, nil
+}
+
+// TestPollTimeoutRefreshesStatus verifies that the timeout branch of
+// pollWithWait returns a fresh room_status (finding 4). A short MaxWait fires the
+// deadline before the (very long) interval ticker; the client stays connected so
+// the final refresh Poll is safe. Without the fix the deadline branch returns the
+// stale status from the first (immediate) poll; with the fix it does one final
+// Poll and reports the now-archived status.
+func TestPollTimeoutRefreshesStatus(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	ss := &statusShiftStore{fakeStore: f}
+
+	// MaxWait short so the deadline fires quickly; Interval 1h so the ticker
+	// never fires. The request context is never cancelled, so the deadline (not
+	// the ctx.Done) branch is exercised.
+	lp := chat.LongPollLimits{MaxWait: 30 * time.Millisecond, Interval: time.Hour}
+	h := chat.NewHandler(ss, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=30ms", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	// The first poll returned "active"; the final refresh poll on timeout must
+	// return "archived".
+	require.Contains(t, w.Body.String(), `"room_status":"archived"`)
+}
+
+// TestPollCancelDoesNotRepoll verifies the loss-free invariant: when the client
+// disconnects (request context cancelled) mid-long-poll, pollWithWait must NOT
+// issue a final Poll. A detached final Poll could advance the participant cursor
+// over a just-arrived message while the response is discarded, silently losing
+// it. We assert exactly one Poll happens (the initial immediate one).
+func TestPollCancelDoesNotRepoll(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	ss := &statusShiftStore{fakeStore: f}
+
+	// Interval 1h so the ticker never fires; MaxWait long so the deadline does
+	// not fire before we cancel.
+	lp := chat.LongPollLimits{MaxWait: 30 * time.Second, Interval: time.Hour}
+	h := chat.NewHandler(ss, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=30s", nil).
+		WithContext(ctx)
+	w := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		r.ServeHTTP(w, req)
+		close(done)
+	}()
+	// Give the goroutine time to issue the first Poll and enter the select loop.
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-done
+
+	require.Equal(t, http.StatusOK, w.Code)
+	// Exactly one Poll: the initial immediate poll. No extra Poll on cancel.
+	require.Equal(t, int32(1), ss.pollCalls.Load(), "cancel branch must not issue a second Poll")
+}
+
+// TestPollNoWaitIncrementsNowait verifies that a non-long-poll poll (wait<=0)
+// increments the Waits counter with outcome="nowait" (finding 6).
+func TestPollNoWaitIncrementsNowait(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	reg := prometheus.NewRegistry()
+	lp := chat.LongPollLimits{MaxWait: 200 * time.Millisecond, Interval: 5 * time.Millisecond}
+	m := chat.NewMetrics(reg)
+	h := chat.NewHandler(f, m, chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	// No ?wait param -> wait<=0, should increment "nowait"
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	got := testutil.ToFloat64(m.Waits.WithLabelValues("nowait"))
+	require.Equal(t, float64(1), got, "nowait counter must be 1 for a non-long-poll")
 }

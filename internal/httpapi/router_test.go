@@ -1,9 +1,13 @@
 package httpapi_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -12,6 +16,95 @@ import (
 
 	"github.com/szymonrychu/tatara-chat/internal/httpapi"
 )
+
+// TestRecoverLogsAndCounts verifies that Recover (finding 3):
+// - logs at ERROR with the recovered value
+// - increments panics_total metric
+// - re-panics for http.ErrAbortHandler
+// - returns a 500 with the unified {error, field, hint} envelope (finding 1)
+func TestRecoverLogsAndCounts(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	reg := prometheus.NewRegistry()
+	r := httpapi.NewRouter(httpapi.Config{
+		Logger:   logger,
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/panic", func(w http.ResponseWriter, _ *http.Request) {
+				panic("boom")
+			})
+		},
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+
+	// envelope must use the unified shape: {error, field, hint}
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Contains(t, body, "error", "error key must be present")
+	require.NotContains(t, body, "request_id", "request_id must not appear in error envelope (old shape)")
+
+	// ERROR log line must mention the panic value
+	logs := buf.String()
+	require.Contains(t, logs, "boom", "recovered panic value must appear in logs")
+	require.Contains(t, logs, "ERROR", "must log at ERROR level")
+
+	// panics_total counter must be non-zero
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	metrics := mw.Body.String()
+	require.Contains(t, metrics, "panics_total", "panics_total counter must be exposed")
+}
+
+// TestStatusRecorderNoDoubleWriteHeader verifies that statusRecorder (finding 5)
+// only records the FIRST WriteHeader call and does not forward subsequent ones.
+func TestStatusRecorderNoDoubleWriteHeader(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var gotStatus int
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/double", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				w.WriteHeader(http.StatusOK) // superfluous; must be ignored
+			})
+		},
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/double", nil))
+	gotStatus = w.Code
+	require.Equal(t, http.StatusCreated, gotStatus, "only first WriteHeader should be recorded")
+
+	// Prometheus metrics must record 201, not 200
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	metrics := mw.Body.String()
+	require.Contains(t, metrics, `status="201"`, "metric must record first status")
+}
+
+// TestStatusRecorderFlusher verifies that statusRecorder delegates Flush to the
+// underlying writer when it implements http.Flusher (finding 5).
+func TestStatusRecorderFlusher(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	flushed := false
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/flush", func(w http.ResponseWriter, _ *http.Request) {
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+					flushed = true
+				}
+			})
+		},
+	})
+	// httptest.ResponseRecorder implements http.Flusher, so the assertion must succeed.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/flush", nil))
+	require.True(t, flushed, "handler must be able to Flush via statusRecorder")
+}
 
 func TestHealthzAndAuthGate(t *testing.T) {
 	denyAll := func(next http.Handler) http.Handler {
@@ -34,6 +127,65 @@ func TestHealthzAndAuthGate(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rooms", nil))
 	require.Equal(t, http.StatusUnauthorized, w.Code)
+}
+
+// TestAccessLogUsesTemplatedRoute verifies that the access log records the bounded
+// route pattern under "route" and the raw URL under "path" (finding 3+5).
+func TestAccessLogUsesTemplatedRoute(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	const uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+	r := httpapi.NewRouter(httpapi.Config{
+		Logger:   logger,
+		Registry: prometheus.NewRegistry(),
+		Chat: func(rt chi.Router) {
+			rt.Get("/rooms/{id}/messages", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		},
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rooms/"+uuid+"/messages", nil))
+
+	var rec map[string]any
+	line := strings.TrimSpace(buf.String())
+	require.NotEmpty(t, line, "expected at least one log line")
+	// find the http access log line
+	for _, l := range strings.Split(line, "\n") {
+		if strings.Contains(l, `"http"`) {
+			require.NoError(t, json.Unmarshal([]byte(l), &rec))
+			break
+		}
+	}
+	require.NotNil(t, rec, "no http log line found")
+	require.Equal(t, "/rooms/{id}/messages", rec["route"], "route must be bounded pattern")
+	require.Equal(t, "/rooms/"+uuid+"/messages", rec["path"], "path must be raw URL")
+	// route_pattern key must not appear (it was the old duplicate field)
+	_, hasOldField := rec["route_pattern"]
+	require.False(t, hasOldField, "route_pattern field must be removed")
+}
+
+// TestMetricsStatusLabelIsNumeric verifies the Prometheus status label uses the
+// numeric code, not http.StatusText (finding 4).
+func TestMetricsStatusLabelIsNumeric(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		Chat: func(rt chi.Router) {
+			rt.Get("/rooms/{id}", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+			})
+		},
+	})
+	const uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rooms/"+uuid, nil))
+
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body, _ := io.ReadAll(mw.Body)
+	metrics := string(body)
+
+	require.Contains(t, metrics, `status="404"`, "status label must be numeric")
+	require.NotContains(t, metrics, `status="Not Found"`, "status must not use StatusText")
 }
 
 // TestMetricsUseTemplatedRoute guards against unbounded Prometheus cardinality:

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -70,9 +71,11 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 	}
 	n, err := s.store.ArchiveExpired(ctx, s.ttl, s.maxAge)
 	if err != nil {
-		s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
-		if s.metrics != nil {
-			s.metrics.SweeperErrors.WithLabelValues("archive").Inc()
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			s.log.WarnContext(ctx, "chat: ttl sweep failed", "error", err)
+			if s.metrics != nil {
+				s.metrics.SweeperErrors.WithLabelValues("archive").Inc()
+			}
 		}
 		return
 	}
@@ -83,9 +86,11 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 		}
 	}
 	if p, err := s.store.PurgeArchived(ctx, s.retention); err != nil {
-		s.log.WarnContext(ctx, "chat: purge sweep failed", "error", err)
-		if s.metrics != nil {
-			s.metrics.SweeperErrors.WithLabelValues("purge").Inc()
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			s.log.WarnContext(ctx, "chat: purge sweep failed", "error", err)
+			if s.metrics != nil {
+				s.metrics.SweeperErrors.WithLabelValues("purge").Inc()
+			}
 		}
 	} else if p > 0 {
 		s.log.InfoContext(ctx, "chat: purge sweep", "purged", p)
@@ -96,7 +101,7 @@ func (s *Sweeper) sweepOnce(ctx context.Context) {
 	if s.metrics != nil {
 		if active, err := s.store.CountActiveRooms(ctx); err == nil {
 			s.metrics.ActiveRooms.Set(float64(active))
-		} else {
+		} else if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			s.log.WarnContext(ctx, "chat: active-room sample failed", "error", err)
 			s.metrics.SweeperErrors.WithLabelValues("count").Inc()
 		}

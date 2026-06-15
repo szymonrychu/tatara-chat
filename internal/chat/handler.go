@@ -34,7 +34,7 @@ type chatStore interface {
 
 var (
 	validRoles = []string{"orchestrator", "implementer", "reviewer", "human"}
-	validKinds = []string{"message", "system"}
+	validKinds = []string{"message"}
 )
 
 // bodyMargin is the slack added to a field-length cap when sizing the
@@ -372,7 +372,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		kind = "message"
 	}
 	if !slices.Contains(validKinds, kind) {
-		WriteError(w, http.StatusBadRequest, "invalid kind", "kind", "kind must be message or system")
+		WriteError(w, http.StatusBadRequest, "invalid kind", "kind", "kind must be message")
 		return
 	}
 	if req.Target != nil {
@@ -469,7 +469,11 @@ func (h *Handler) pollWait(w http.ResponseWriter, r *http.Request) (time.Duratio
 // or cancelled wait returns an empty page, identical to a non-blocking poll.
 func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, wait time.Duration) ([]Message, string, bool, error) {
 	msgs, status, hasMore, err := h.store.Poll(ctx, roomID, participant)
-	if err != nil || wait <= 0 {
+	if err != nil {
+		return msgs, status, hasMore, err
+	}
+	if wait <= 0 {
+		h.metrics.Waits.WithLabelValues("nowait").Inc()
 		return msgs, status, hasMore, err
 	}
 	if len(msgs) > 0 {
@@ -485,9 +489,19 @@ func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, 
 		select {
 		case <-ctx.Done():
 			h.metrics.Waits.WithLabelValues("cancel").Inc()
+			// The client is gone (disconnect or server shutdown): do NOT issue a
+			// final Poll. A Poll on a detached/background context would advance
+			// the participant cursor over any message that just arrived while the
+			// response is discarded, silently losing that message; it would also
+			// run unbounded DB work right as the server is draining. Return the
+			// last empty page, preserving the loss-free re-poll invariant.
 			return msgs, status, hasMore, nil
 		case <-deadline.C:
 			h.metrics.Waits.WithLabelValues("timeout").Inc()
+			// Final refresh to return a current room_status after the wait.
+			if fresh, s2, hm2, e2 := h.store.Poll(ctx, roomID, participant); e2 == nil {
+				return fresh, s2, hm2, nil
+			}
 			return msgs, status, hasMore, nil
 		case <-ticker.C:
 			msgs, status, hasMore, err = h.store.Poll(ctx, roomID, participant)

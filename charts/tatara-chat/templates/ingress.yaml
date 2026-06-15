@@ -6,13 +6,20 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "tatara-chat.labels" . | nindent 4 }}
+  {{- if .Values.ingress.clusterIssuer }}
   annotations:
     cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer | quote }}
     {{- if ne .Values.ingress.path "/" }}
     nginx.ingress.kubernetes.io/rewrite-target: /$2
     {{- end }}
+  {{- else if ne .Values.ingress.path "/" }}
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+  {{- end }}
 spec:
+  {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
   rules:
     - host: {{ .Values.ingress.host | quote }}
       http:

@@ -5,21 +5,17 @@ import (
 	"net/http"
 )
 
+// errorEnvelope is the unified JSON error body for all API error responses.
+// It matches the chat package's errorBody shape so clients see one contract.
 type errorEnvelope struct {
-	Error     string `json:"error"`
-	RequestID string `json:"request_id"`
+	Error string `json:"error"`
+	Field string `json:"field,omitempty"`
+	Hint  string `json:"hint,omitempty"`
 }
 
-// WriteError writes a JSON error envelope with the given status code, message, and request ID.
-func WriteError(w http.ResponseWriter, status int, msg, reqID string) {
+// WriteError writes a JSON error envelope with the given status code and message.
+func WriteError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(errorEnvelope{Error: msg, RequestID: reqID})
-}
-
-// WriteJSON serialises body to JSON and writes it with the given status code.
-func WriteJSON(w http.ResponseWriter, status int, body interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_ = json.NewEncoder(w).Encode(errorEnvelope{Error: msg})
 }

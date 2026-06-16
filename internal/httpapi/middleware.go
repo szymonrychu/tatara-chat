@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"time"
@@ -38,18 +39,24 @@ func RequestIDFromContext(ctx context.Context) string {
 	return v
 }
 
+// requestIDSafe matches hex digits, alphanumerics, and hyphens - safe for headers and logs.
+var requestIDSafe = regexp.MustCompile(`^[a-zA-Z0-9\-]+$`)
+
 // RequestID is a middleware that assigns a unique request ID to each request.
-// If the incoming request carries an X-Request-Id header, that value is used.
+// If the incoming request carries an X-Request-Id header, that value is used,
+// provided it is at most 128 bytes and contains only safe characters
+// (alphanumeric and hyphens). Invalid values are replaced with a generated id.
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-Id")
-		if id == "" {
+		if id == "" || len(id) > 128 || !requestIDSafe.MatchString(id) {
 			var b [8]byte
 			_, _ = rand.Read(b[:])
 			id = hex.EncodeToString(b[:])
 		}
 		w.Header().Set("X-Request-Id", id)
 		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		ctx = auth.WithRequestID(ctx, id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -76,38 +83,35 @@ func (s *statusRecorder) Flush() {
 	}
 }
 
-// recoverLogger is set by NewRouter so Recover can log panics.
-// Using a package-level var avoids changing the middleware signature.
-var recoverLogger = slog.Default()
-
-// recoverPanicsTotal is incremented by Recover on each caught panic.
-var recoverPanicsTotal *prometheus.CounterVec
-
-// Recover is a middleware that catches panics, logs the recovered value and
-// stack at ERROR, increments the panics_total counter, and returns a 500.
-// http.ErrAbortHandler is re-panicked so the server's own handling is preserved.
-func Recover(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			rec := recover()
-			if rec == nil {
-				return
-			}
-			if rec == http.ErrAbortHandler {
-				panic(rec)
-			}
-			recoverLogger.ErrorContext(r.Context(), "panic recovered",
-				"request_id", RequestIDFromContext(r.Context()),
-				"panic", rec,
-				"stack", string(debug.Stack()),
-			)
-			if recoverPanicsTotal != nil {
-				recoverPanicsTotal.WithLabelValues().Inc()
-			}
-			WriteError(w, http.StatusInternalServerError, "internal error")
-		}()
-		next.ServeHTTP(w, r)
-	})
+// NewRecover returns a middleware that catches panics, logs the recovered value
+// and stack at ERROR using the provided logger, increments the panicsTotal
+// counter, and returns a 500. http.ErrAbortHandler is re-panicked so the
+// server's own handling is preserved. Capturing logger and counter per-router
+// avoids shared mutable package-level state across multiple router instances.
+func NewRecover(logger *slog.Logger, panicsTotal *prometheus.CounterVec) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				rec := recover()
+				if rec == nil {
+					return
+				}
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				logger.ErrorContext(r.Context(), "panic recovered",
+					"request_id", RequestIDFromContext(r.Context()),
+					"panic", rec,
+					"stack", string(debug.Stack()),
+				)
+				if panicsTotal != nil {
+					panicsTotal.WithLabelValues().Inc()
+				}
+				WriteError(w, http.StatusInternalServerError, "internal error")
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // AccessLog returns a middleware that logs each request using the given slog.Logger.
@@ -167,8 +171,6 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{}),
 	}
 	reg.MustRegister(m.reqTotal, m.reqDur, m.inFlight, m.panicsTotal)
-	// Wire to the package-level var used by the Recover middleware.
-	recoverPanicsTotal = m.panicsTotal
 	return m
 }
 

@@ -63,9 +63,10 @@ func (s *Store) observe(op string, start time.Time, err *error) {
 }
 
 // CreateRoom inserts a new active room.
-func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, error) {
+func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (_ Room, err error) {
+	defer s.observe("create_room", time.Now(), &err)
 	var rm Room
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO chat_rooms (name, created_by)
 		VALUES ($1, $2)
 		RETURNING id, name, created_by, status, created_at, last_activity_at`,
@@ -83,7 +84,8 @@ func (s *Store) CreateRoom(ctx context.Context, name, createdBy string) (Room, e
 // ErrBadCursor. The page size is limit, clamped to Limits.ListRoomsMax and
 // defaulting to Limits.ListRoomsDefault when limit <= 0. next is the cursor to
 // pass as after for the following page, or "" when this page is the last one.
-func (s *Store) ListRooms(ctx context.Context, status, after string, limit int64) ([]Room, string, error) {
+func (s *Store) ListRooms(ctx context.Context, status, after string, limit int64) (_ []Room, _ string, err error) {
+	defer s.observe("list_rooms", time.Now(), &err)
 	if limit <= 0 {
 		limit = s.limits.ListRoomsDefault
 	}
@@ -170,9 +172,10 @@ func decodeRoomCursor(cur string) (time.Time, string, error) {
 }
 
 // GetRoom fetches a room by id. Returns ErrNotFound when missing.
-func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
+func (s *Store) GetRoom(ctx context.Context, id string) (_ Room, err error) {
+	defer s.observe("get_room", time.Now(), &err)
 	var rm Room
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT id, name, created_by, status, created_at, last_activity_at FROM chat_rooms WHERE id = $1`,
 		id).Scan(&rm.ID, &rm.Name, &rm.CreatedBy, &rm.Status, &rm.CreatedAt, &rm.LastActivityAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -189,7 +192,8 @@ func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
 // closed room always ends its log with an explicit closure entry. The flip and
 // the notice are atomic. Returns ErrNotFound when the room is missing or
 // already archived (so a second close cannot append a duplicate notice).
-func (s *Store) ArchiveRoom(ctx context.Context, id string) error {
+func (s *Store) ArchiveRoom(ctx context.Context, id string) (err error) {
+	defer s.observe("archive_room", time.Now(), &err)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("archive begin tx: %w", err)
@@ -223,18 +227,34 @@ func (s *Store) ArchiveRoom(ctx context.Context, id string) error {
 
 // AddParticipant enrolls an agent in a room and returns it with a
 // server-generated UUID id. Its read cursor starts at the room's current max
-// message id, so it sees only messages from join onward.
-func (s *Store) AddParticipant(ctx context.Context, roomID, name, role string) (Participant, error) {
-	if _, err := s.GetRoom(ctx, roomID); err != nil {
-		return Participant{}, err
-	}
+// message id, so it sees only messages from join onward. The INSERT is
+// conditional on status='active' so a single statement both checks existence
+// and rejects archived rooms, eliminating the TOCTOU of a separate GetRoom.
+func (s *Store) AddParticipant(ctx context.Context, roomID, name, role string) (_ Participant, err error) {
+	defer s.observe("add_participant", time.Now(), &err)
 	var p Participant
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO chat_participants (room_id, name, role, last_seen_id)
-		VALUES ($1, $2, $3, COALESCE((SELECT MAX(id) FROM chat_messages WHERE room_id = $1), 0))
+		SELECT $1, $2, $3, COALESCE((SELECT MAX(id) FROM chat_messages WHERE room_id = $1), 0)
+		FROM chat_rooms WHERE id = $1 AND status = 'active'
 		RETURNING id, room_id, name, role, joined_at, left_at, last_seen_id`,
 		roomID, name, role).Scan(
 		&p.ID, &p.RoomID, &p.Name, &p.Role, &p.JoinedAt, &p.LeftAt, &p.LastSeenID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Room missing or archived; distinguish by checking existence. A real
+		// DB error on the disambiguation query must surface as a wrapped error
+		// (-> 500 + error metric), not be masked as ErrNotFound (-> 404).
+		var exists bool
+		if e2 := s.db.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM chat_rooms WHERE id = $1)`, roomID,
+		).Scan(&exists); e2 != nil {
+			return Participant{}, fmt.Errorf("add participant: disambiguate room: %w", e2)
+		}
+		if !exists {
+			return Participant{}, ErrNotFound
+		}
+		return Participant{}, ErrRoomArchived
+	}
 	if err != nil {
 		return Participant{}, fmt.Errorf("add participant: %w", err)
 	}
@@ -242,9 +262,10 @@ func (s *Store) AddParticipant(ctx context.Context, roomID, name, role string) (
 }
 
 // GetParticipant fetches an active (not left) participant of a room by id.
-func (s *Store) GetParticipant(ctx context.Context, roomID, participantID string) (Participant, error) {
+func (s *Store) GetParticipant(ctx context.Context, roomID, participantID string) (_ Participant, err error) {
+	defer s.observe("get_participant", time.Now(), &err)
 	var p Participant
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT id, room_id, name, role, joined_at, left_at, last_seen_id
 		FROM chat_participants
 		WHERE id = $1 AND room_id = $2 AND left_at IS NULL`,
@@ -260,7 +281,8 @@ func (s *Store) GetParticipant(ctx context.Context, roomID, participantID string
 }
 
 // RemoveParticipant marks an active participant as left.
-func (s *Store) RemoveParticipant(ctx context.Context, roomID, participantID string) error {
+func (s *Store) RemoveParticipant(ctx context.Context, roomID, participantID string) (err error) {
+	defer s.observe("remove_participant", time.Now(), &err)
 	tag, err := s.db.ExecContext(ctx, `
 		UPDATE chat_participants SET left_at = NOW()
 		WHERE id = $1 AND room_id = $2 AND left_at IS NULL`,
@@ -279,7 +301,8 @@ func (s *Store) RemoveParticipant(ctx context.Context, roomID, participantID str
 }
 
 // ListParticipants returns every participant of a room, join order.
-func (s *Store) ListParticipants(ctx context.Context, roomID string) ([]Participant, error) {
+func (s *Store) ListParticipants(ctx context.Context, roomID string) (_ []Participant, err error) {
+	defer s.observe("list_participants", time.Now(), &err)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, room_id, name, role, joined_at, left_at, last_seen_id
 		FROM chat_participants WHERE room_id = $1 ORDER BY joined_at`, roomID)
@@ -480,7 +503,8 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (
 // participants and messages. retention <= 0 disables purging. Returns the
 // number of rooms deleted. The (status, last_activity_at) index serves the
 // predicate.
-func (s *Store) PurgeArchived(ctx context.Context, retention time.Duration) (int, error) {
+func (s *Store) PurgeArchived(ctx context.Context, retention time.Duration) (_ int, err error) {
+	defer s.observe("purge_archived", time.Now(), &err)
 	if retention <= 0 {
 		return 0, nil
 	}
@@ -499,7 +523,8 @@ func (s *Store) PurgeArchived(ctx context.Context, retention time.Duration) (int
 }
 
 // CountActiveRooms returns the number of rooms currently in the active state.
-func (s *Store) CountActiveRooms(ctx context.Context) (int, error) {
+func (s *Store) CountActiveRooms(ctx context.Context) (_ int, err error) {
+	defer s.observe("count_active_rooms", time.Now(), &err)
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_rooms WHERE status = 'active'`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count active rooms: %w", err)
@@ -513,7 +538,8 @@ func (s *Store) CountActiveRooms(ctx context.Context) (int, error) {
 // limit, clamped to Limits.LogLimitMax, defaulting to Limits.LogLimitDefault
 // when limit <= 0. next is the id to pass as after to fetch the following
 // page, or 0 when this page is the last one.
-func (s *Store) Log(ctx context.Context, roomID string, after, limit int64) ([]Message, int64, error) {
+func (s *Store) Log(ctx context.Context, roomID string, after, limit int64) (_ []Message, _ int64, err error) {
+	defer s.observe("log", time.Now(), &err)
 	if _, err := s.GetRoom(ctx, roomID); err != nil {
 		return nil, 0, err
 	}

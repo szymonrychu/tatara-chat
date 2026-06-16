@@ -81,9 +81,12 @@ type Handler struct {
 	logger   *slog.Logger
 }
 
-// NewHandler creates a chat Handler. A nil logger falls back to slog.Default
-// (mirroring NewSweeper).
+// NewHandler creates a chat Handler. m must not be nil; call NewMetrics to
+// create one. A nil logger falls back to slog.Default (mirroring NewSweeper).
 func NewHandler(s chatStore, m *Metrics, limits WriteLimits, longPoll LongPollLimits, log *slog.Logger) *Handler {
+	if m == nil {
+		panic("chat.NewHandler: metrics must not be nil")
+	}
 	if log == nil {
 		log = slog.Default()
 	}
@@ -283,6 +286,10 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusNotFound, "room not found", "id", "check the room id")
 		return
 	}
+	if errors.Is(err, ErrRoomArchived) {
+		WriteError(w, http.StatusConflict, "room is archived", "id", "the room is closed; participants can no longer join")
+		return
+	}
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "failed to add participant", "", "")
 		return
@@ -476,7 +483,7 @@ func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, 
 		h.metrics.Waits.WithLabelValues("nowait").Inc()
 		return msgs, status, hasMore, err
 	}
-	if len(msgs) > 0 {
+	if len(msgs) > 0 || hasMore {
 		h.metrics.Waits.WithLabelValues("immediate").Inc()
 		return msgs, status, hasMore, nil
 	}
@@ -508,7 +515,7 @@ func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, 
 			if err != nil {
 				return nil, "", false, err
 			}
-			if len(msgs) > 0 {
+			if len(msgs) > 0 || hasMore {
 				h.metrics.Waits.WithLabelValues("hit").Inc()
 				return msgs, status, hasMore, nil
 			}

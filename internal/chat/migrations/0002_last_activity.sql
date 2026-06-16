@@ -11,6 +11,18 @@ SET last_activity_at = GREATEST(
 WHERE r.last_activity_at IS NULL;
 
 ALTER TABLE chat_rooms ALTER COLUMN last_activity_at SET DEFAULT NOW();
-ALTER TABLE chat_rooms ALTER COLUMN last_activity_at SET NOT NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'chat_rooms'
+          AND column_name = 'last_activity_at'
+          AND is_nullable = 'YES'
+    ) THEN
+        ALTER TABLE chat_rooms ALTER COLUMN last_activity_at SET NOT NULL;
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_chat_rooms_activity ON chat_rooms (status, last_activity_at);

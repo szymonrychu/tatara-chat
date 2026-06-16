@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -10,8 +11,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/szymonrychu/tatara-chat/internal/auth"
 	"github.com/szymonrychu/tatara-chat/internal/chat"
@@ -21,10 +20,15 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+// dbCloser is the subset of *sql.DB used during shutdown.
+type dbCloser interface {
+	Close() error
+}
+
 type app struct {
 	log          *slog.Logger
 	reg          *prometheus.Registry
-	db           *sql.DB
+	db           dbCloser
 	sweeper      *chat.Sweeper
 	cancel       context.CancelFunc
 	serverCancel context.CancelFunc
@@ -51,13 +55,20 @@ func (a *app) shutdown(ctx context.Context) error {
 	if a.sweeper != nil {
 		a.sweeper.Wait()
 	}
+	var errs []error
 	if a.db != nil {
-		_ = a.db.Close()
+		if err := a.db.Close(); err != nil {
+			a.log.Error("db close", "error", err)
+			errs = append(errs, err)
+		}
 	}
 	if a.stopOTL != nil {
-		_ = a.stopOTL(shutdownCtx)
+		if err := a.stopOTL(shutdownCtx); err != nil {
+			a.log.Error("otlp shutdown", "error", err)
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func buildObs(ctx context.Context, cfg config) (*slog.Logger, *prometheus.Registry, func(context.Context) error, error) {
@@ -79,11 +90,10 @@ func buildObs(ctx context.Context, cfg config) (*slog.Logger, *prometheus.Regist
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	otel.SetTracerProvider(o.Tracer)
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
-		propagation.TraceContext{},
-		propagation.Baggage{},
-	))
+	// Set the global default so any package that falls back to slog.Default()
+	// (e.g. auth middleware) emits JSON on the same handler as the rest of the
+	// service (hard rule 11).
+	slog.SetDefault(o.Logger)
 	return o.Logger, o.Registry, o.Shutdown, nil
 }
 
@@ -139,10 +149,10 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 
 	router := httpapi.NewRouter(httpapi.Config{
 		Chat:       handler.Routes,
-		Verify:     auth.Middleware(verifier),
+		Verify:     auth.Middleware(verifier, logger),
 		Logger:     logger,
 		Registry:   reg,
-		ReadyCheck: readyzFunc(db, logger),
+		ReadyCheck: readyzFunc(db, logger, reg),
 	})
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())

@@ -72,6 +72,23 @@ func TestParticipantLifecycle(t *testing.T) {
 	require.ErrorIs(t, err, chat.ErrNotFound)
 }
 
+// TestStoreAddParticipantArchivedRoomRejected verifies the conditional INSERT
+// path against a real DB: joining an archived room returns ErrRoomArchived
+// (-> 409), distinct from ErrNotFound for a missing room.
+func TestStoreAddParticipantArchivedRoomRejected(t *testing.T) {
+	ctx := context.Background()
+	db := openPG(t)
+	defer db.Close()
+	s := chat.NewStore(db, chat.DefaultLimits(), nil)
+
+	rm, err := s.CreateRoom(ctx, "stream-archived", "orchestrator")
+	require.NoError(t, err)
+	require.NoError(t, s.ArchiveRoom(ctx, rm.ID))
+
+	_, err = s.AddParticipant(ctx, rm.ID, "late", "implementer")
+	require.ErrorIs(t, err, chat.ErrRoomArchived)
+}
+
 func TestMessagesPollLog(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
@@ -198,7 +215,7 @@ func TestListRoomsPagination(t *testing.T) {
 	ctx := context.Background()
 	db := openPG(t)
 	defer db.Close()
-	s := chat.NewStore(db, chat.Limits{ListRoomsDefault: 2, ListRoomsMax: 3})
+	s := chat.NewStore(db, chat.Limits{ListRoomsDefault: 2, ListRoomsMax: 3}, nil)
 
 	for i := 0; i < 5; i++ {
 		_, err := s.CreateRoom(ctx, "page", "orchestrator")

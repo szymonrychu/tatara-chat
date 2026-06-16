@@ -30,6 +30,9 @@ type fakeStore struct {
 	// return one message on the deliverAt-th call onward (drives long-poll tests).
 	pollCalls int
 	deliverAt int
+	// hasMoreOnce, when true, makes the first Poll return hasMore=true with
+	// zero visible messages (simulates an all-DM page that advanced the cursor).
+	hasMoreOnce bool
 }
 
 func newFake() *fakeStore {
@@ -78,8 +81,12 @@ func (f *fakeStore) ArchiveRoom(_ context.Context, id string) error {
 	return nil
 }
 func (f *fakeStore) AddParticipant(_ context.Context, roomID, name, role string) (chat.Participant, error) {
-	if _, ok := f.rooms[roomID]; !ok {
+	rm, ok := f.rooms[roomID]
+	if !ok {
 		return chat.Participant{}, chat.ErrNotFound
+	}
+	if rm.Status == "archived" {
+		return chat.Participant{}, chat.ErrRoomArchived
 	}
 	p := chat.Participant{ID: uuid.NewString(), RoomID: roomID, Name: name, Role: role, JoinedAt: time.Now()}
 	f.parts[p.ID] = p
@@ -126,6 +133,11 @@ func (f *fakeStore) Poll(_ context.Context, roomID, id string) ([]chat.Message, 
 		return nil, "", false, chat.ErrNotFound
 	}
 	f.pollCalls++
+	if f.hasMoreOnce && f.pollCalls == 1 {
+		// Simulate a capped page of all-DM messages invisible to this participant:
+		// cursor advanced (hasMore=true) but zero visible messages returned.
+		return nil, r.Status, true, nil
+	}
 	if f.deliverAt > 0 && f.pollCalls >= f.deliverAt {
 		return []chat.Message{{ID: int64(f.pollCalls), RoomID: roomID, Kind: "message", Body: "hi"}}, r.Status, false, nil
 	}
@@ -664,4 +676,62 @@ func TestPollNoWaitIncrementsNowait(t *testing.T) {
 
 	got := testutil.ToFloat64(m.Waits.WithLabelValues("nowait"))
 	require.Equal(t, float64(1), got, "nowait counter must be 1 for a non-long-poll")
+}
+
+// TestPollHasMoreImmediateReturn verifies finding 1: when Poll returns
+// hasMore=true with zero visible messages (an all-DM capped page), pollWithWait
+// must return immediately rather than blocking for MaxWait. Without the fix the
+// handler waits the full MaxWait before returning has_more:true.
+func TestPollHasMoreImmediateReturn(t *testing.T) {
+	f := newFake()
+	f.hasMoreOnce = true // first Poll returns 0 msgs + hasMore=true
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	// MaxWait long enough that a non-fixed version would time out the test.
+	lp := chat.LongPollLimits{MaxWait: 2 * time.Second, Interval: 50 * time.Millisecond}
+	m := chat.NewMetrics(prometheus.NewRegistry())
+	h := chat.NewHandler(f, m, chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=2s", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	elapsed := time.Since(start)
+	require.Equal(t, http.StatusOK, w.Code)
+	// Must return well before MaxWait because hasMore=true triggers immediate return.
+	require.Less(t, elapsed, 500*time.Millisecond, "hasMore=true must short-circuit the long-poll wait")
+
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, true, resp["has_more"], "response must propagate has_more:true")
+	require.Equal(t, float64(0), resp["count"], "zero visible messages when all-DM page")
+}
+
+// TestNewHandlerNilMetricsPanics verifies finding 3: NewHandler must panic
+// when given a nil *Metrics, establishing an explicit nil contract that matches
+// the documentation and prevents silent nil-dereference on the first request.
+func TestNewHandlerNilMetricsPanics(t *testing.T) {
+	require.Panics(t, func() {
+		chat.NewHandler(newFake(), nil, chat.DefaultWriteLimits(), chat.DefaultLongPollLimits(), nil)
+	}, "NewHandler with nil Metrics must panic")
+}
+
+// TestAddParticipantArchivedRoomRejected verifies finding 4 via the handler:
+// joining an archived room must return 409 (ErrRoomArchived surfaced as a
+// store error), not 201. The fakeStore AddParticipant checks room status.
+func TestAddParticipantArchivedRoomRejected(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	_ = f.ArchiveRoom(context.Background(), rm.ID)
+	r := newTestRouter(f)
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/participants",
+		strings.NewReader(`{"name":"late","role":"implementer"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	// The fakeStore returns ErrRoomArchived -> handler maps to 409.
+	require.Equal(t, http.StatusConflict, w.Code)
 }

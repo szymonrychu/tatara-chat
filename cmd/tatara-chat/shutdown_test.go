@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,6 +171,21 @@ func TestRunLoopSignalCallsShutdown(t *testing.T) {
 	default:
 		t.Fatal("runLoop did not call a.shutdown() on signal path: db.Close never called")
 	}
+}
+
+// TestShutdownSetsDrainingFlag verifies the drain-on-shutdown fix is wired end
+// to end: shutdown() must flip the draining flag so /readyz returns 503 and the
+// load balancer steers traffic away before connections are drained. Guards
+// against the flag being added to the router but never set in production.
+func TestShutdownSetsDrainingFlag(t *testing.T) {
+	var draining atomic.Bool
+	a := &app{
+		log:      slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		draining: &draining,
+	}
+	require.False(t, draining.Load(), "draining must start false")
+	require.NoError(t, a.shutdown(context.Background()))
+	require.True(t, draining.Load(), "shutdown must set draining=true so /readyz drains")
 }
 
 // errCloseDB is a sql.DB substitute whose Close always returns a preset error.

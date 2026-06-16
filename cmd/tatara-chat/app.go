@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -34,9 +35,15 @@ type app struct {
 	serverCancel context.CancelFunc
 	server       *http.Server
 	stopOTL      func(context.Context) error
+	draining     *atomic.Bool
 }
 
 func (a *app) shutdown(ctx context.Context) error {
+	// Flip /readyz to 503 first so the load balancer / kube endpoints controller
+	// steers new traffic away before connections are drained (graceful shutdown).
+	if a.draining != nil {
+		a.draining.Store(true)
+	}
 	// Cancel the server's base context first so in-flight long-polls observe
 	// ctx.Done() and return promptly, then drain the now-fast connections.
 	if a.serverCancel != nil {
@@ -147,12 +154,14 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		return nil, err
 	}
 
+	draining := &atomic.Bool{}
 	router := httpapi.NewRouter(httpapi.Config{
 		Chat:       handler.Routes,
 		Verify:     auth.Middleware(verifier, logger, reg),
 		Logger:     logger,
 		Registry:   reg,
 		ReadyCheck: readyzFunc(db, logger, reg),
+		Draining:   draining,
 	})
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
@@ -163,5 +172,5 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		BaseContext:       func(_ net.Listener) context.Context { return srvCtx },
 	}
 
-	return &app{log: logger, reg: reg, db: db, sweeper: sweeper, cancel: cancel, serverCancel: srvCancel, server: srv, stopOTL: stop}, nil
+	return &app{log: logger, reg: reg, db: db, sweeper: sweeper, cancel: cancel, serverCancel: srvCancel, server: srv, stopOTL: stop, draining: draining}, nil
 }

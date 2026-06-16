@@ -227,19 +227,29 @@ func (s *Store) ArchiveRoom(ctx context.Context, id string) (err error) {
 
 // AddParticipant enrolls an agent in a room and returns it with a
 // server-generated UUID id. Its read cursor starts at the room's current max
-// message id, so it sees only messages from join onward.
+// message id, so it sees only messages from join onward. The INSERT is
+// conditional on status='active' so a single statement both checks existence
+// and rejects archived rooms, eliminating the TOCTOU of a separate GetRoom.
 func (s *Store) AddParticipant(ctx context.Context, roomID, name, role string) (_ Participant, err error) {
 	defer s.observe("add_participant", time.Now(), &err)
-	if _, err := s.GetRoom(ctx, roomID); err != nil {
-		return Participant{}, err
-	}
 	var p Participant
 	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO chat_participants (room_id, name, role, last_seen_id)
-		VALUES ($1, $2, $3, COALESCE((SELECT MAX(id) FROM chat_messages WHERE room_id = $1), 0))
+		SELECT $1, $2, $3, COALESCE((SELECT MAX(id) FROM chat_messages WHERE room_id = $1), 0)
+		FROM chat_rooms WHERE id = $1 AND status = 'active'
 		RETURNING id, room_id, name, role, joined_at, left_at, last_seen_id`,
 		roomID, name, role).Scan(
 		&p.ID, &p.RoomID, &p.Name, &p.Role, &p.JoinedAt, &p.LeftAt, &p.LastSeenID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Room missing or archived; distinguish by checking existence.
+		var exists bool
+		if e2 := s.db.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM chat_rooms WHERE id = $1)`, roomID,
+		).Scan(&exists); e2 != nil || !exists {
+			return Participant{}, ErrNotFound
+		}
+		return Participant{}, ErrRoomArchived
+	}
 	if err != nil {
 		return Participant{}, fmt.Errorf("add participant: %w", err)
 	}

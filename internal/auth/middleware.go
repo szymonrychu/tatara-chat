@@ -19,6 +19,13 @@ func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
 	return c, ok
 }
 
+// WithClaims stores verified claims in the context. Used in tests and by the
+// auth middleware itself; exported so callers can construct context values
+// without importing the unexported ctxKey type.
+func WithClaims(ctx context.Context, c *Claims) context.Context {
+	return context.WithValue(ctx, ctxKey{}, c)
+}
+
 // WithRequestID stores the request ID in the context so auth middleware can
 // include it in rejection logs without importing httpapi (which would cycle).
 func WithRequestID(ctx context.Context, id string) context.Context {

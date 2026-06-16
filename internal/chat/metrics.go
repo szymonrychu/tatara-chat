@@ -8,7 +8,7 @@ type Metrics struct {
 	Participants  *prometheus.CounterVec // op: join|leave
 	Messages      *prometheus.CounterVec // kind x scope (global|dm)
 	Polls         prometheus.Counter
-	Waits         *prometheus.CounterVec // long-poll outcome: nowait|immediate|hit|timeout|cancel
+	Waits         *prometheus.CounterVec // long-poll outcome: nowait|immediate|hit|timeout|cancel (nowait=no ?wait param)
 	ActiveRooms   prometheus.Gauge
 	StoreDuration *prometheus.HistogramVec // operation: per store op
 	StoreErrors   *prometheus.CounterVec   // operation: per store op (excludes not-found)

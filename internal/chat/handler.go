@@ -111,10 +111,26 @@ func (h *Handler) logAction(ctx context.Context, action string, args ...any) {
 }
 
 // limitBody wraps the request body so a payload larger than max bytes is
-// rejected before it is fully buffered; the truncated read then surfaces as
-// the usual "invalid request body" 400 from the decoder.
+// rejected before it is fully buffered.
 func limitBody(w http.ResponseWriter, r *http.Request, maxBytes int64) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+}
+
+// decodeBody decodes JSON from r.Body into dst. When the body exceeds the
+// MaxBytesReader cap it returns a "body is too long" 400 directly; other
+// decode errors return "invalid request body". Returns true on success.
+func decodeBody(w http.ResponseWriter, r *http.Request, dst any, hint string) bool {
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			WriteError(w, http.StatusBadRequest, "body is too long", "",
+				fmt.Sprintf("body exceeds %d bytes", mbe.Limit))
+			return false
+		}
+		WriteError(w, http.StatusBadRequest, "invalid request body", "", hint)
+		return false
+	}
+	return true
 }
 
 // Routes registers chat routes on r.
@@ -144,14 +160,13 @@ func validRoomID(w http.ResponseWriter, r *http.Request) string {
 
 type createRoomReq struct {
 	Name      string `json:"name"`
-	CreatedBy string `json:"created_by"`
+	CreatedBy string `json:"created_by"` // ignored when OIDC claims are present; derived from claims instead
 }
 
 func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 	limitBody(w, r, h.limits.MaxNameLen+bodyMargin)
 	var req createRoomReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with a name field")
+	if !decodeBody(w, r, &req, "send JSON with a name field") {
 		return
 	}
 	if req.Name == "" {
@@ -163,7 +178,19 @@ func (h *Handler) createRoom(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("name exceeds %d bytes", h.limits.MaxNameLen))
 		return
 	}
-	createdBy := req.CreatedBy
+	// Derive created_by from the verified identity when claims are present.
+	// Falls through to the request body only when auth middleware is disabled
+	// (e.g. local dev), with "orchestrator" as the last-resort default.
+	createdBy := ""
+	if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
+		createdBy = claims.PreferredUsername
+		if createdBy == "" {
+			createdBy = claims.Subject
+		}
+	}
+	if createdBy == "" {
+		createdBy = req.CreatedBy
+	}
 	if createdBy == "" {
 		createdBy = "orchestrator"
 	}
@@ -259,8 +286,7 @@ func (h *Handler) addParticipant(w http.ResponseWriter, r *http.Request) {
 	}
 	limitBody(w, r, h.limits.MaxNameLen+bodyMargin)
 	var req addParticipantReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with name and role")
+	if !decodeBody(w, r, &req, "send JSON with name and role") {
 		return
 	}
 	if req.Name == "" {
@@ -357,8 +383,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	limitBody(w, r, h.limits.MaxMessageBytes+bodyMargin)
 	var req sendMessageReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid request body", "", "send JSON with participant_id and body")
+	if !decodeBody(w, r, &req, "send JSON with participant_id and body") {
 		return
 	}
 	if _, err := uuid.Parse(req.ParticipantID); err != nil {
@@ -505,9 +530,11 @@ func (h *Handler) pollWithWait(ctx context.Context, roomID, participant string, 
 			return msgs, status, hasMore, nil
 		case <-deadline.C:
 			h.metrics.Waits.WithLabelValues("timeout").Inc()
-			// Final refresh to return a current room_status after the wait.
-			if fresh, s2, hm2, e2 := h.store.Poll(ctx, roomID, participant); e2 == nil {
-				return fresh, s2, hm2, nil
+			// Refresh room_status via a non-cursor-advancing GetRoom so a
+			// message that arrived just before the deadline is not silently
+			// consumed (matches the loss-free invariant of the cancel branch).
+			if rm, e2 := h.store.GetRoom(ctx, roomID); e2 == nil {
+				status = rm.Status
 			}
 			return msgs, status, hasMore, nil
 		case <-ticker.C:

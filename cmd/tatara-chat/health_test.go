@@ -90,3 +90,38 @@ func TestReadyzFuncFailureCounterIncrements(t *testing.T) {
 	}
 	assert.Equal(t, float64(2), got, "readyz_failures_total should be 2 after two failures")
 }
+
+// TestReadyzFuncChecksCounterIncrements verifies that readyz_checks_total is incremented
+// on every probe (success and failure), providing a denominator for the failure rate
+// and making 'currently unready vs recovered' derivable (hard rule 13).
+func TestReadyzFuncChecksCounterIncrements(t *testing.T) {
+	p := &fakePinger{err: errors.New("db gone")}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	reg := prometheus.NewRegistry()
+	fn := readyzFunc(p, logger, reg)
+
+	_ = fn(context.Background())
+	_ = fn(context.Background())
+
+	// Now a successful probe
+	p.err = nil
+	_ = fn(context.Background())
+
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	var checks, failures float64
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "readyz_checks_total":
+			for _, m := range mf.GetMetric() {
+				checks += m.GetCounter().GetValue()
+			}
+		case "readyz_failures_total":
+			for _, m := range mf.GetMetric() {
+				failures += m.GetCounter().GetValue()
+			}
+		}
+	}
+	assert.Equal(t, float64(3), checks, "readyz_checks_total should be 3 after three probes")
+	assert.Equal(t, float64(2), failures, "readyz_failures_total should be 2 after two failures")
+}

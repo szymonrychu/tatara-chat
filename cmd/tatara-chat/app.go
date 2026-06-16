@@ -149,7 +149,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 
 	router := httpapi.NewRouter(httpapi.Config{
 		Chat:       handler.Routes,
-		Verify:     auth.Middleware(verifier, logger),
+		Verify:     auth.Middleware(verifier, logger, reg),
 		Logger:     logger,
 		Registry:   reg,
 		ReadyCheck: readyzFunc(db, logger, reg),

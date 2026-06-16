@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type ctxKey struct{}
@@ -44,9 +46,23 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 // Middleware returns a chi-compatible middleware that verifies the Bearer token
 // and injects parsed Claims into the request context.
-func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
+// reg may be nil (no metrics registered).
+func Middleware(v *Verifier, log *slog.Logger, reg prometheus.Registerer) func(http.Handler) http.Handler {
 	if log == nil {
 		log = slog.Default()
+	}
+	var authTotal *prometheus.CounterVec
+	if reg != nil {
+		authTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tatara_chat_auth_total",
+			Help: "Auth attempts by result (accepted|missing_token|invalid_scheme|invalid_token).",
+		}, []string{"result"})
+		reg.MustRegister(authTotal)
+	}
+	record := func(result string) {
+		if authTotal != nil {
+			authTotal.WithLabelValues(result).Inc()
+		}
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +73,7 @@ func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
 					"request_id", requestIDFromContext(r.Context()),
 					"reason", reason,
 				)
+				record(reason)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
 				writeError(w, http.StatusUnauthorized, "missing bearer token")
 				return
@@ -68,10 +85,12 @@ func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
 					"request_id", requestIDFromContext(r.Context()),
 					"reason", "invalid_token",
 				)
+				record("invalid_token")
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
 				writeError(w, http.StatusUnauthorized, "invalid token")
 				return
 			}
+			record("accepted")
 			ctx := context.WithValue(r.Context(), ctxKey{}, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

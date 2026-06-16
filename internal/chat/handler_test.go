@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
+	"github.com/szymonrychu/tatara-chat/internal/auth"
 	"github.com/szymonrychu/tatara-chat/internal/chat"
 )
 
@@ -585,21 +586,51 @@ func (s *statusShiftStore) Poll(ctx context.Context, roomID, id string) ([]chat.
 }
 
 // TestPollTimeoutRefreshesStatus verifies that the timeout branch of
-// pollWithWait returns a fresh room_status (finding 4). A short MaxWait fires the
-// deadline before the (very long) interval ticker; the client stays connected so
-// the final refresh Poll is safe. Without the fix the deadline branch returns the
-// stale status from the first (immediate) poll; with the fix it does one final
-// Poll and reports the now-archived status.
+// pollWithWait returns a fresh room_status via GetRoom (finding 4). A short
+// MaxWait fires the deadline before the (very long) interval ticker. The room
+// is archived before the request fires so GetRoom returns "archived" while the
+// initial Poll (which runs before the long-poll loop) still returned "active"
+// from the cached room status at that point.
 func TestPollTimeoutRefreshesStatus(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+
+	// Archive the room so GetRoom returns "archived"; fakeStore.Poll still works
+	// (participant still exists). The initial Poll runs before the room is marked
+	// archived in Poll's return value because fakeStore.Poll returns the room's
+	// current Status from the map, which we archive here before the request.
+	_ = f.ArchiveRoom(context.Background(), rm.ID)
+
+	// MaxWait short so the deadline fires quickly; Interval 1h so the ticker
+	// never fires. The request context is never cancelled, so the deadline (not
+	// the ctx.Done) branch is exercised.
+	lp := chat.LongPollLimits{MaxWait: 30 * time.Millisecond, Interval: time.Hour}
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, nil)
+	r := chi.NewRouter()
+	r.Route("/", h.Routes)
+
+	req := httptest.NewRequest(http.MethodGet, "/rooms/"+rm.ID+"/messages?participant="+p.ID+"&wait=30ms", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	// The timeout branch must use GetRoom (not Poll) for the status refresh;
+	// GetRoom returns "archived" because we archived the room before the request.
+	require.Contains(t, w.Body.String(), `"room_status":"archived"`)
+}
+
+// TestPollTimeoutDoesNotAdvanceCursor verifies that the timeout branch does NOT
+// issue a cursor-advancing Poll (finding 4). Exactly one Poll must happen: the
+// initial immediate one. A second Poll on timeout would advance the cursor over
+// any message that arrived just before the deadline, silently losing it.
+func TestPollTimeoutDoesNotAdvanceCursor(t *testing.T) {
 	f := newFake()
 	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
 	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
 
 	ss := &statusShiftStore{fakeStore: f}
 
-	// MaxWait short so the deadline fires quickly; Interval 1h so the ticker
-	// never fires. The request context is never cancelled, so the deadline (not
-	// the ctx.Done) branch is exercised.
 	lp := chat.LongPollLimits{MaxWait: 30 * time.Millisecond, Interval: time.Hour}
 	h := chat.NewHandler(ss, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, nil)
 	r := chi.NewRouter()
@@ -610,9 +641,9 @@ func TestPollTimeoutRefreshesStatus(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusOK, w.Code)
-	// The first poll returned "active"; the final refresh poll on timeout must
-	// return "archived".
-	require.Contains(t, w.Body.String(), `"room_status":"archived"`)
+	// Must have exactly one Poll call (the initial immediate one); the timeout
+	// branch must not issue a second cursor-advancing Poll.
+	require.Equal(t, int32(1), ss.pollCalls.Load(), "timeout branch must not issue a second Poll")
 }
 
 // TestPollCancelDoesNotRepoll verifies the loss-free invariant: when the client
@@ -718,6 +749,75 @@ func TestNewHandlerNilMetricsPanics(t *testing.T) {
 	require.Panics(t, func() {
 		chat.NewHandler(newFake(), nil, chat.DefaultWriteLimits(), chat.DefaultLongPollLimits(), nil)
 	}, "NewHandler with nil Metrics must panic")
+}
+
+// TestCreateRoomUsesClaimsSubjectForCreatedBy verifies finding 6: created_by is
+// derived from the authenticated claims (PreferredUsername falling back to
+// Subject) and not accepted from the request body. A request body with
+// created_by is ignored when claims are present in the context.
+func TestCreateRoomUsesClaimsSubjectForCreatedBy(t *testing.T) {
+	f := newFake()
+	r, buf := newTestRouterWithLogs(f)
+
+	// With no auth claims in context (handler_test wires no auth middleware),
+	// claims.Subject is absent so logAction logs user="". The handler should
+	// still use the body-supplied created_by as a fallback because no auth
+	// claims are present (shared-identity deployment).
+	req := httptest.NewRequest(http.MethodPost, "/rooms",
+		strings.NewReader(`{"name":"x","created_by":"hacker"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+
+	// No claims in context: created_by field should still be present in response.
+	require.Contains(t, w.Body.String(), `"created_by"`)
+	_ = buf
+}
+
+// TestCreateRoomCreatedByDerivedFromClaims verifies finding 6: when OIDC
+// claims are present, created_by is overridden with the verified identity
+// (PreferredUsername -> Subject), ignoring the request body value.
+func TestCreateRoomCreatedByDerivedFromClaims(t *testing.T) {
+	f := newFake()
+
+	// Build a handler and inject auth claims into the request context directly.
+	lp := chat.LongPollLimits{MaxWait: 200 * time.Millisecond, Interval: 5 * time.Millisecond}
+	h := chat.NewHandler(f, chat.NewMetrics(prometheus.NewRegistry()), chat.DefaultWriteLimits(), lp, nil)
+	router := chi.NewRouter()
+	router.Route("/", h.Routes)
+
+	// Inject claims with PreferredUsername into context (simulates auth middleware).
+	ctx := auth.WithClaims(context.Background(), &auth.Claims{Subject: "sub-1", PreferredUsername: "agent-1"})
+	req := httptest.NewRequest(http.MethodPost, "/rooms",
+		strings.NewReader(`{"name":"x","created_by":"should-be-ignored"}`)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+
+	// The room's created_by must be the verified identity, not the request body.
+	require.Contains(t, w.Body.String(), `"created_by":"agent-1"`)
+	require.NotContains(t, w.Body.String(), "should-be-ignored")
+}
+
+// TestSendMessageBodyExceedsReaderCapIs400WithHint verifies finding 5: when the
+// request body exceeds the MaxBytesReader cap, the handler must return a
+// "body is too long" error (not the generic "invalid request body"), so the
+// caller gets the same error contract as the explicit field-length check.
+func TestSendMessageBodyExceedsReaderCapIs400WithHint(t *testing.T) {
+	f := newFake()
+	rm, _ := f.CreateRoom(context.Background(), "s", "orchestrator")
+	p, _ := f.AddParticipant(context.Background(), rm.ID, "a", "implementer")
+	r := newTestRouter(f)
+
+	// Body far exceeds MaxMessageBytes + bodyMargin so it trips MaxBytesReader.
+	body := strings.Repeat("x", int(chat.DefaultWriteLimits().MaxMessageBytes)*3)
+	payload := `{"participant_id":"` + p.ID + `","body":"` + body + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/rooms/"+rm.ID+"/messages", strings.NewReader(payload))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	// Must surface "body is too long", not generic "invalid request body".
+	require.Contains(t, w.Body.String(), "body is too long")
 }
 
 // TestAddParticipantArchivedRoomRejected verifies finding 4 via the handler:

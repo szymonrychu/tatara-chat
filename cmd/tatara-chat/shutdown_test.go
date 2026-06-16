@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +118,76 @@ func TestShutdownLogsOTLPFlushError(t *testing.T) {
 	assert.True(t, strings.Contains(buf.String(), "otlp shutdown"), "log must contain 'otlp shutdown'")
 }
 
+// TestRunLoopServeErrorCallsShutdown verifies that when serve() returns an error
+// (listen failure, port conflict, etc.) runLoop still calls a.shutdown() so the
+// sweeper goroutine and DB pool are released rather than leaked.
+func TestRunLoopServeErrorCallsShutdown(t *testing.T) {
+	shutdownCalled := make(chan struct{}, 1)
+
+	db := &trackCloseDB{closed: shutdownCalled}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	a := &app{
+		log: logger,
+		db:  db,
+	}
+
+	errCh := make(chan error, 1)
+	done := make(chan struct{})
+	serveErr := errors.New("listen: address already in use")
+	errCh <- serveErr
+
+	err := runLoop(a, errCh, done)
+	require.ErrorIs(t, err, serveErr, "runLoop must propagate the serve error")
+
+	select {
+	case <-shutdownCalled:
+		// good: db.Close was called, confirming shutdown ran
+	default:
+		t.Fatal("runLoop did not call a.shutdown() on serve error: db.Close never called")
+	}
+}
+
+// TestRunLoopSignalCallsShutdown verifies that the signal/done path also calls shutdown.
+func TestRunLoopSignalCallsShutdown(t *testing.T) {
+	shutdownCalled := make(chan struct{}, 1)
+
+	db := &trackCloseDB{closed: shutdownCalled}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	a := &app{
+		log: logger,
+		db:  db,
+	}
+
+	errCh := make(chan error, 1)
+	done := make(chan struct{})
+	close(done)
+
+	err := runLoop(a, errCh, done)
+	require.NoError(t, err)
+
+	select {
+	case <-shutdownCalled:
+		// good
+	default:
+		t.Fatal("runLoop did not call a.shutdown() on signal path: db.Close never called")
+	}
+}
+
+// TestShutdownSetsDrainingFlag verifies the drain-on-shutdown fix is wired end
+// to end: shutdown() must flip the draining flag so /readyz returns 503 and the
+// load balancer steers traffic away before connections are drained. Guards
+// against the flag being added to the router but never set in production.
+func TestShutdownSetsDrainingFlag(t *testing.T) {
+	var draining atomic.Bool
+	a := &app{
+		log:      slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		draining: &draining,
+	}
+	require.False(t, draining.Load(), "draining must start false")
+	require.NoError(t, a.shutdown(context.Background()))
+	require.True(t, draining.Load(), "shutdown must set draining=true so /readyz drains")
+}
+
 // errCloseDB is a sql.DB substitute whose Close always returns a preset error.
 type errCloseDB struct {
 	err error
@@ -123,3 +195,14 @@ type errCloseDB struct {
 
 func (e *errCloseDB) Close() error                        { return e.err }
 func (e *errCloseDB) PingContext(_ context.Context) error { return nil }
+
+// trackCloseDB records that Close was called via a channel.
+type trackCloseDB struct {
+	closed chan<- struct{}
+}
+
+func (t *trackCloseDB) Close() error {
+	t.closed <- struct{}{}
+	return nil
+}
+func (t *trackCloseDB) PingContext(_ context.Context) error { return nil }

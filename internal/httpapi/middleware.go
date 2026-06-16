@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -149,28 +150,45 @@ type Metrics struct {
 	panicsTotal *prometheus.CounterVec
 }
 
-// NewMetrics creates and registers HTTP metrics with the given Prometheus registerer.
-func NewMetrics(reg prometheus.Registerer) *Metrics {
-	m := &Metrics{
-		reqTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "http_requests_total",
-			Help: "Count of HTTP requests by route, method, status.",
-		}, []string{"route", "method", "status"}),
-		reqDur: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "http_request_duration_seconds",
-			Help:    "HTTP request duration.",
-			Buckets: prometheus.DefBuckets,
-		}, []string{"route"}),
-		inFlight: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "http_in_flight",
-			Help: "In-flight HTTP requests.",
-		}),
-		panicsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "panics_total",
-			Help: "Count of panics recovered by the Recover middleware.",
-		}, []string{}),
+// mustOrExisting registers c with reg. If reg already holds a collector with
+// the same descriptor(s) (AlreadyRegisteredError), the previously registered
+// collector is returned so callers share the existing one rather than panicking.
+func mustOrExisting[C prometheus.Collector](reg prometheus.Registerer, c C) C {
+	if err := reg.Register(c); err != nil {
+		var are prometheus.AlreadyRegisteredError
+		if errors.As(err, &are) {
+			if existing, ok := are.ExistingCollector.(C); ok {
+				return existing
+			}
+		}
+		panic(err)
 	}
-	reg.MustRegister(m.reqTotal, m.reqDur, m.inFlight, m.panicsTotal)
+	return c
+}
+
+// NewMetrics creates and registers HTTP metrics with the given Prometheus registerer.
+// If a collector with the same name was already registered on reg (e.g. a second
+// router sharing the same registry), the existing collector is reused instead of
+// panicking.
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{}
+	m.reqTotal = mustOrExisting(reg, prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "http_requests_total",
+		Help: "Count of HTTP requests by route, method, status.",
+	}, []string{"route", "method", "status"}))
+	m.reqDur = mustOrExisting(reg, prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "http_request_duration_seconds",
+		Help:    "HTTP request duration.",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"route"}))
+	m.inFlight = mustOrExisting(reg, prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "http_in_flight",
+		Help: "In-flight HTTP requests.",
+	}))
+	m.panicsTotal = mustOrExisting(reg, prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "panics_total",
+		Help: "Count of panics recovered by the Recover middleware.",
+	}, []string{}))
 	return m
 }
 

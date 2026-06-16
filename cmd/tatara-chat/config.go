@@ -117,7 +117,7 @@ func loadConfig(args []string) (config, error) {
 	cfg := config{
 		HTTPAddr:         envOr("HTTP_ADDR", ":8080"),
 		PGDSN:            envOr("PG_DSN", ""),
-		OIDCIssuer:       envOr("OIDC_ISSUER", "https://auth.szymonrichert.pl/realms/master"),
+		OIDCIssuer:       envOr("OIDC_ISSUER", ""),
 		OIDCAudience:     envOr("OIDC_AUDIENCE", "tatara-chat"),
 		RoomTTL:          ttl,
 		RoomMaxAge:       maxAge,
@@ -165,6 +165,9 @@ func loadConfig(args []string) (config, error) {
 func (c config) validate() error {
 	if c.PGDSN == "" {
 		return fmt.Errorf("pg-dsn is required")
+	}
+	if c.OIDCIssuer == "" {
+		return fmt.Errorf("oidc-issuer is required")
 	}
 	if c.RoomTTL <= 0 {
 		return fmt.Errorf("room-ttl must be > 0")

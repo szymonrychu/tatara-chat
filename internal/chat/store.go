@@ -326,23 +326,20 @@ func (s *Store) ListParticipants(ctx context.Context, roomID string) (_ []Partic
 
 // AddMessage appends a message to a room. The author must be an active
 // participant of the room; the author's display name is denormalized onto the
-// row. Archived rooms are rejected.
+// row. Archived rooms are rejected atomically inside the INSERT CTE so there
+// is no TOCTOU window between the status check and the write (mirrors the same
+// pattern used in AddParticipant).
 func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target *string, kind, body string) (_ Message, err error) {
 	defer s.observe("add_message", time.Now(), &err)
-	rm, err := s.GetRoom(ctx, roomID)
-	if err != nil {
-		return Message{}, err
-	}
-	if rm.Status == "archived" {
-		return Message{}, ErrRoomArchived
-	}
 	var m Message
 	err = s.db.QueryRowContext(ctx, `
 		WITH ins AS (
 			INSERT INTO chat_messages (room_id, author_id, author_name, target_id, kind, body)
 			SELECT $1, p.id, p.name, $3, $4, $5
 			FROM chat_participants p
+			JOIN chat_rooms r ON r.id = p.room_id
 			WHERE p.id = $2 AND p.room_id = $1 AND p.left_at IS NULL
+			  AND r.status = 'active'
 			  AND ($3::uuid IS NULL OR EXISTS (
 			    SELECT 1 FROM chat_participants t
 			    WHERE t.id = $3 AND t.room_id = $1 AND t.left_at IS NULL))
@@ -355,7 +352,28 @@ func (s *Store) AddMessage(ctx context.Context, roomID, authorID string, target 
 		roomID, authorID, target, kind, body).Scan(
 		&m.ID, &m.RoomID, &m.AuthorID, &m.AuthorName, &m.TargetID, &m.Kind, &m.Body, &m.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Message{}, ErrNotFound // author not an active participant
+		// Disambiguate: archived room vs missing/inactive participant. A real DB
+		// error on the disambiguation query surfaces as a wrapped error (500),
+		// not masked as ErrNotFound (404).
+		var exists bool
+		if e2 := s.db.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM chat_rooms WHERE id = $1)`, roomID,
+		).Scan(&exists); e2 != nil {
+			return Message{}, fmt.Errorf("add message: disambiguate room: %w", e2)
+		}
+		if !exists {
+			return Message{}, ErrNotFound
+		}
+		var archived bool
+		if e2 := s.db.QueryRowContext(ctx,
+			`SELECT status = 'archived' FROM chat_rooms WHERE id = $1`, roomID,
+		).Scan(&archived); e2 != nil {
+			return Message{}, fmt.Errorf("add message: check archived: %w", e2)
+		}
+		if archived {
+			return Message{}, ErrRoomArchived
+		}
+		return Message{}, ErrNotFound // participant not active or target invalid
 	}
 	if err != nil {
 		return Message{}, fmt.Errorf("add message: %w", err)
@@ -447,7 +465,8 @@ func (s *Store) Poll(ctx context.Context, roomID, participantID string) (_ []Mes
 // last activity is older than ttl. When maxAge > 0 it also archives any room
 // older than maxAge from creation regardless of activity, an absolute safety
 // cap against rooms kept alive by a stuck poller. Writes a system notice into
-// each and returns the count archived. Runs in one transaction.
+// each and returns the count archived. The archive and all notices are written
+// in a single CTE statement (no per-room loop) to minimise lock-hold time.
 func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (_ int, err error) {
 	defer s.observe("archive_expired", time.Now(), &err)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -456,44 +475,43 @@ func (s *Store) ArchiveExpired(ctx context.Context, ttl, maxAge time.Duration) (
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// One statement: archive matching rooms and insert a system notice for each
+	// in a single CTE so there are no per-room round-trips inside the txn.
 	rows, err := tx.QueryContext(ctx, `
-		UPDATE chat_rooms SET status = 'archived'
-		WHERE status = 'active'
-		  AND (last_activity_at < NOW() - make_interval(secs => $1)
-		       OR ($2 > 0 AND created_at < NOW() - make_interval(secs => $2)))
-		RETURNING id`, ttl.Seconds(), maxAge.Seconds())
+		WITH arch AS (
+			UPDATE chat_rooms SET status = 'archived'
+			WHERE status = 'active'
+			  AND (last_activity_at < NOW() - make_interval(secs => $1)
+			       OR ($2 > 0 AND created_at < NOW() - make_interval(secs => $2)))
+			RETURNING id
+		)
+		INSERT INTO chat_messages (room_id, kind, body)
+		SELECT id, 'system', 'room auto-archived after inactivity' FROM arch
+		RETURNING room_id`, ttl.Seconds(), maxAge.Seconds())
 	if err != nil {
 		return 0, fmt.Errorf("ttl archive: %w", err)
 	}
-	var ids []string
+	var n int
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("ttl scan: %w", err)
 		}
-		ids = append(ids, id)
+		n++
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("ttl rows: %w", err)
 	}
 
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO chat_messages (room_id, kind, body)
-			VALUES ($1, 'system', 'room auto-archived after inactivity')`, id); err != nil {
-			return 0, fmt.Errorf("ttl notice: %w", err)
-		}
-	}
-
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("ttl commit: %w", err)
 	}
-	if s.metrics != nil && len(ids) > 0 {
-		s.metrics.Messages.WithLabelValues("system", "global").Add(float64(len(ids)))
+	if s.metrics != nil && n > 0 {
+		s.metrics.Messages.WithLabelValues("system", "global").Add(float64(n))
 	}
-	return len(ids), nil
+	return n, nil
 }
 
 // PurgeArchived permanently deletes archived rooms whose last activity is

@@ -29,12 +29,11 @@ func NewRouter(cfg Config) *chi.Mux {
 	if cfg.Registry == nil {
 		cfg.Registry = prometheus.NewRegistry()
 	}
-	recoverLogger = cfg.Logger
 	metrics := NewMetrics(cfg.Registry)
 
 	r := chi.NewRouter()
 	r.Use(RequestID)
-	r.Use(Recover)
+	r.Use(NewRecover(cfg.Logger, metrics.panicsTotal))
 	r.Use(AccessLog(cfg.Logger))
 	r.Use(metrics.Middleware)
 

@@ -188,6 +188,98 @@ func TestMetricsStatusLabelIsNumeric(t *testing.T) {
 	require.NotContains(t, metrics, `status="Not Found"`, "status must not use StatusText")
 }
 
+// TestRecoverIsIsolatedPerRouter verifies finding 1: two routers with separate
+// registries/loggers must not share state - a panic on router A must NOT
+// increment router B's panics_total counter.
+func TestRecoverIsIsolatedPerRouter(t *testing.T) {
+	var bufA, bufB bytes.Buffer
+	loggerA := slog.New(slog.NewJSONHandler(&bufA, nil))
+	loggerB := slog.New(slog.NewJSONHandler(&bufB, nil))
+
+	regA := prometheus.NewRegistry()
+	regB := prometheus.NewRegistry()
+
+	panicRoute := func(rt chi.Router) {
+		rt.Get("/panic", func(w http.ResponseWriter, _ *http.Request) { panic("boom") })
+	}
+
+	rA := httpapi.NewRouter(httpapi.Config{Logger: loggerA, Registry: regA, Chat: panicRoute})
+	rB := httpapi.NewRouter(httpapi.Config{Logger: loggerB, Registry: regB, Chat: panicRoute})
+
+	// trigger a panic on router A only
+	wA := httptest.NewRecorder()
+	rA.ServeHTTP(wA, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	require.Equal(t, http.StatusInternalServerError, wA.Code)
+
+	// router A must have panics_total > 0
+	mA := httptest.NewRecorder()
+	rA.ServeHTTP(mA, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Contains(t, mA.Body.String(), "panics_total", "routerA must expose panics_total")
+	require.Regexp(t, `panics_total\S*\s+1`, mA.Body.String(), "routerA panics_total must be 1")
+
+	// router B must have panics_total == 0 (no panics triggered on it)
+	mB := httptest.NewRecorder()
+	rB.ServeHTTP(mB, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.NotContains(t, mB.Body.String(), "panics_total 1", "routerB panics_total must remain 0")
+
+	// router A's log must contain "boom"; router B's log must not
+	require.Contains(t, bufA.String(), "boom", "routerA must log the panic")
+	require.NotContains(t, bufB.String(), "boom", "routerB must not log routerA's panic")
+}
+
+// TestRequestIDValidation verifies finding 2: inbound X-Request-Id values that
+// exceed 128 bytes or contain non-safe characters are rejected and a fresh id
+// is generated instead, while a valid inbound id is still echoed.
+func TestRequestIDValidation(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	echoHandler := func(rt chi.Router) {
+		rt.Get("/id", func(w http.ResponseWriter, r *http.Request) {
+			// respond with the request-id that ended up in context
+			_, _ = io.WriteString(w, httpapi.RequestIDFromContext(r.Context()))
+		})
+	}
+	r := httpapi.NewRouter(httpapi.Config{Registry: reg, Chat: echoHandler})
+
+	t.Run("valid uuid is echoed", func(t *testing.T) {
+		const valid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+		req := httptest.NewRequest(http.MethodGet, "/id", nil)
+		req.Header.Set("X-Request-Id", valid)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, valid, w.Body.String())
+		require.Equal(t, valid, w.Header().Get("X-Request-Id"))
+	})
+
+	t.Run("oversized header is replaced", func(t *testing.T) {
+		oversized := strings.Repeat("a", 129)
+		req := httptest.NewRequest(http.MethodGet, "/id", nil)
+		req.Header.Set("X-Request-Id", oversized)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		got := w.Body.String()
+		require.NotEqual(t, oversized, got, "oversized id must not be echoed")
+		require.NotEmpty(t, got, "a fresh id must be generated")
+	})
+
+	t.Run("newline in header is replaced", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/id", nil)
+		req.Header.Set("X-Request-Id", "valid-but\ninjection")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		got := w.Body.String()
+		require.NotContains(t, got, "\n", "newline in id must be rejected")
+	})
+
+	t.Run("unsafe chars are replaced", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/id", nil)
+		req.Header.Set("X-Request-Id", "bad<script>")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		got := w.Body.String()
+		require.NotEqual(t, "bad<script>", got, "unsafe chars must be rejected")
+	})
+}
+
 // TestMetricsUseTemplatedRoute guards against unbounded Prometheus cardinality:
 // metrics must be labeled with the chi route pattern (e.g. "/rooms/{id}/messages"),
 // never the concrete path carrying a room UUID.

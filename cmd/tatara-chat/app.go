@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,10 +20,15 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+// dbCloser is the subset of *sql.DB used during shutdown.
+type dbCloser interface {
+	Close() error
+}
+
 type app struct {
 	log          *slog.Logger
 	reg          *prometheus.Registry
-	db           *sql.DB
+	db           dbCloser
 	sweeper      *chat.Sweeper
 	cancel       context.CancelFunc
 	serverCancel context.CancelFunc
@@ -49,13 +55,20 @@ func (a *app) shutdown(ctx context.Context) error {
 	if a.sweeper != nil {
 		a.sweeper.Wait()
 	}
+	var errs []error
 	if a.db != nil {
-		_ = a.db.Close()
+		if err := a.db.Close(); err != nil {
+			a.log.Error("db close", "error", err)
+			errs = append(errs, err)
+		}
 	}
 	if a.stopOTL != nil {
-		_ = a.stopOTL(shutdownCtx)
+		if err := a.stopOTL(shutdownCtx); err != nil {
+			a.log.Error("otlp shutdown", "error", err)
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func buildObs(ctx context.Context, cfg config) (*slog.Logger, *prometheus.Registry, func(context.Context) error, error) {

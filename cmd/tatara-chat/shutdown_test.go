@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,3 +78,48 @@ func TestShutdownCancelsRequestContexts(t *testing.T) {
 
 	<-reqDone
 }
+
+// TestShutdownLogsDBCloseError verifies that a db.Close error is logged and the
+// error is surfaced in the returned value (finding 2: shutdown must not silently
+// swallow db.Close errors).
+func TestShutdownLogsDBCloseError(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+	dbErr := errors.New("db close failed")
+	a := &app{
+		log: logger,
+		db:  &errCloseDB{err: dbErr},
+	}
+
+	err := a.shutdown(context.Background())
+	require.Error(t, err, "shutdown must return an error when db.Close fails")
+	require.ErrorIs(t, err, dbErr)
+	assert.True(t, strings.Contains(buf.String(), "db close"), "log must contain 'db close'")
+}
+
+// TestShutdownLogsOTLPFlushError verifies that a stopOTL error is logged and
+// surfaced (finding 2: stopOTL errors must not be silently discarded).
+func TestShutdownLogsOTLPFlushError(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+	otlpErr := errors.New("otlp flush failed")
+	a := &app{
+		log:     logger,
+		stopOTL: func(_ context.Context) error { return otlpErr },
+	}
+
+	err := a.shutdown(context.Background())
+	require.Error(t, err, "shutdown must return an error when stopOTL fails")
+	require.ErrorIs(t, err, otlpErr)
+	assert.True(t, strings.Contains(buf.String(), "otlp shutdown"), "log must contain 'otlp shutdown'")
+}
+
+// errCloseDB is a sql.DB substitute whose Close always returns a preset error.
+type errCloseDB struct {
+	err error
+}
+
+func (e *errCloseDB) Close() error                        { return e.err }
+func (e *errCloseDB) PingContext(_ context.Context) error { return nil }

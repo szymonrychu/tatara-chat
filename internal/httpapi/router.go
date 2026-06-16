@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,6 +18,11 @@ type Config struct {
 	Logger     *slog.Logger
 	Registry   *prometheus.Registry
 	ReadyCheck func(context.Context) error
+	// Draining, when set to true, causes /readyz to return 503 immediately so
+	// the load balancer steers traffic away before the drain completes. The
+	// caller should set it to true at the very start of graceful shutdown.
+	// NewRouter allocates a new atomic.Bool if nil.
+	Draining *atomic.Bool
 }
 
 // NewRouter builds the chi router. Middleware order: request-id -> recover ->
@@ -29,6 +35,9 @@ func NewRouter(cfg Config) *chi.Mux {
 	if cfg.Registry == nil {
 		cfg.Registry = prometheus.NewRegistry()
 	}
+	if cfg.Draining == nil {
+		cfg.Draining = &atomic.Bool{}
+	}
 	metrics := NewMetrics(cfg.Registry)
 
 	r := chi.NewRouter()
@@ -39,6 +48,10 @@ func NewRouter(cfg Config) *chi.Mux {
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {
+		if cfg.Draining.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if cfg.ReadyCheck != nil {
 			if err := cfg.ReadyCheck(req.Context()); err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)

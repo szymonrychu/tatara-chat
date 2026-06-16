@@ -2,12 +2,14 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -278,6 +280,54 @@ func TestRequestIDValidation(t *testing.T) {
 		got := w.Body.String()
 		require.NotEqual(t, "bad<script>", got, "unsafe chars must be rejected")
 	})
+}
+
+// TestReadyzDrainingFlag verifies finding 1: /readyz returns 503 immediately when
+// Config.Draining is set to true, even when ReadyCheck would succeed.
+func TestReadyzDrainingFlag(t *testing.T) {
+	var draining atomic.Bool
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: prometheus.NewRegistry(),
+		Draining: &draining,
+		ReadyCheck: func(_ context.Context) error {
+			return nil // would succeed without draining flag
+		},
+	})
+
+	// before draining: /readyz must return 200
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	require.Equal(t, http.StatusOK, w.Code, "/readyz must be 200 before draining")
+
+	// set draining flag
+	draining.Store(true)
+
+	// after draining: /readyz must return 503 even though ReadyCheck passes
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "/readyz must be 503 while draining")
+
+	// /healthz must still return 200 regardless of draining flag
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	require.Equal(t, http.StatusOK, w.Code, "/healthz must remain 200 while draining")
+}
+
+// TestNewMetricsDuplicateRegistrySafe verifies finding 2: calling NewMetrics twice
+// on the same registry must not panic (AlreadyRegisteredError is handled gracefully).
+func TestNewMetricsDuplicateRegistrySafe(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	// First NewRouter registers metrics on reg.
+	r1 := httpapi.NewRouter(httpapi.Config{Registry: reg})
+	// Second NewRouter on the SAME registry must not panic.
+	require.NotPanics(t, func() {
+		httpapi.NewRouter(httpapi.Config{Registry: reg})
+	}, "NewRouter called twice on the same registry must not panic")
+
+	// Both routers must still serve /metrics without error.
+	w := httptest.NewRecorder()
+	r1.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	require.Equal(t, http.StatusOK, w.Code)
 }
 
 // TestMetricsUseTemplatedRoute guards against unbounded Prometheus cardinality:

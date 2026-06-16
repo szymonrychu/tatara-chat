@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -30,6 +31,17 @@ func requestIDFromContext(ctx context.Context) string {
 
 const wwwAuthenticate = `Bearer realm="tatara-chat"`
 
+// writeError writes a JSON error envelope matching the httpapi contract.
+// auth cannot import httpapi (it would create a cycle), so we duplicate
+// the three-line write locally.
+func writeError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error string `json:"error"`
+	}{Error: msg})
+}
+
 // Middleware returns a chi-compatible middleware that verifies the Bearer token
 // and injects parsed Claims into the request context.
 func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
@@ -46,7 +58,7 @@ func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
 					"reason", reason,
 				)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
-				http.Error(w, "missing bearer token", http.StatusUnauthorized)
+				writeError(w, http.StatusUnauthorized, "missing bearer token")
 				return
 			}
 			claims, err := v.Verify(r.Context(), raw)
@@ -57,7 +69,7 @@ func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
 					"reason", "invalid_token",
 				)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
-				http.Error(w, "invalid token", http.StatusUnauthorized)
+				writeError(w, http.StatusUnauthorized, "invalid token")
 				return
 			}
 			ctx := context.WithValue(r.Context(), ctxKey{}, claims)

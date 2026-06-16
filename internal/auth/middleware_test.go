@@ -86,6 +86,56 @@ func TestMiddleware_InvalidTokenReturns401(t *testing.T) {
 	require.Equal(t, `Bearer realm="tatara-chat"`, rec.Header().Get("WWW-Authenticate"))
 }
 
+// TestMiddleware_401ResponseIsJSONEnvelope verifies that both the missing-token
+// and invalid-token 401 paths return application/json with the {error} envelope,
+// matching the unified JSON error contract (not text/plain from http.Error).
+func TestMiddleware_401ResponseIsJSONEnvelope(t *testing.T) {
+	srv := testjwks.NewServer(t)
+	v, err := auth.NewVerifier(context.Background(), auth.Config{
+		Issuer: srv.Issuer(), Audience: "tatara-chat",
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name string
+		req  func() *http.Request
+	}{
+		{
+			name: "missing token",
+			req: func() *http.Request {
+				return httptest.NewRequest(http.MethodGet, "/", nil)
+			},
+		},
+		{
+			name: "invalid token",
+			req: func() *http.Request {
+				r := httptest.NewRequest(http.MethodGet, "/", nil)
+				r.Header.Set("Authorization", "Bearer not-a-jwt")
+				return r
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := chi.NewRouter()
+			router.Use(auth.Middleware(v, nil))
+			router.Get("/", func(w http.ResponseWriter, _ *http.Request) {})
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, tc.req())
+
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+			require.Contains(t, rec.Header().Get("Content-Type"), "application/json",
+				"401 response must be application/json, not text/plain")
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body),
+				"401 body must be valid JSON")
+			require.NotEmpty(t, body["error"], "401 JSON body must have an 'error' field")
+		})
+	}
+}
+
 // TestMiddleware_RejectionLogCarriesStructuredFields verifies that an auth
 // rejection WARN log carries action, request_id, and reason fields (hard rule 12).
 func TestMiddleware_RejectionLogCarriesStructuredFields(t *testing.T) {

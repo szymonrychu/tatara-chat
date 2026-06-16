@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/szymonrychu/tatara-chat/internal/auth"
 	"github.com/szymonrychu/tatara-chat/internal/chat"
@@ -79,11 +77,10 @@ func buildObs(ctx context.Context, cfg config) (*slog.Logger, *prometheus.Regist
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	otel.SetTracerProvider(o.Tracer)
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
-		propagation.TraceContext{},
-		propagation.Baggage{},
-	))
+	// Set the global default so any package that falls back to slog.Default()
+	// (e.g. auth middleware) emits JSON on the same handler as the rest of the
+	// service (hard rule 11).
+	slog.SetDefault(o.Logger)
 	return o.Logger, o.Registry, o.Shutdown, nil
 }
 
@@ -139,10 +136,10 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 
 	router := httpapi.NewRouter(httpapi.Config{
 		Chat:       handler.Routes,
-		Verify:     auth.Middleware(verifier),
+		Verify:     auth.Middleware(verifier, logger),
 		Logger:     logger,
 		Registry:   reg,
-		ReadyCheck: readyzFunc(db, logger),
+		ReadyCheck: readyzFunc(db, logger, reg),
 	})
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())

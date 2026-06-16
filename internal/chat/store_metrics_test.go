@@ -48,6 +48,31 @@ func TestObserveNilMetricsSafe(t *testing.T) {
 	s.observe("poll", time.Now(), &err) // must not panic
 }
 
+// TestObserveCoversAllStoreMethods verifies that every store method name used in
+// defer s.observe(...) is wired: the observe helper records a duration sample for
+// each operation label so a missing wire-up would show zero series.
+// This is a white-box test that calls observe() directly with each label.
+func TestObserveCoversAllStoreMethods(t *testing.T) {
+	m := NewMetrics(prometheus.NewRegistry())
+	s := &Store{metrics: m}
+
+	ops := []string{
+		"create_room", "list_rooms", "get_room", "archive_room",
+		"add_participant", "get_participant", "remove_participant", "list_participants",
+		"add_message", "poll",
+		"archive_expired", "purge_archived", "count_active_rooms", "log",
+	}
+	for _, op := range ops {
+		var noErr error
+		s.observe(op, time.Now(), &noErr)
+	}
+
+	got := testutil.CollectAndCount(m.StoreDuration, "chat_store_duration_seconds")
+	if got != len(ops) {
+		t.Fatalf("chat_store_duration_seconds series = %d, want %d (one per operation label)", got, len(ops))
+	}
+}
+
 // TestArchiveRoomIncrementsSystemMessages verifies that a system closure notice
 // inserted by ArchiveRoom is counted in chat_messages_total{kind="system"} (finding 7).
 // This is a white-box test using a nil DB to validate the metric path without

@@ -2,49 +2,27 @@ package obs_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/szymonrychu/tatara-chat/internal/obs"
 )
 
-func TestTracerProvider_NoopWhenEmpty(t *testing.T) {
-	tp, shutdown, err := obs.TracerProvider(context.Background(), "", "tatara-chat")
-	require.NoError(t, err)
-	require.NotNil(t, tp)
-	t.Cleanup(func() { _ = shutdown(context.Background()) })
+// TestTracerProvider_AlwaysNoop verifies that TracerProvider always returns a
+// noop provider regardless of the endpoint argument. The OTLP exporter was
+// removed because no HTTP spans are produced (otelhttp not yet wired), so
+// allocating a real batcher flush goroutine is misleading to operators who set
+// OTLP_ENDPOINT expecting traces. See MEMORY.md 2026-06-16.
+func TestTracerProvider_AlwaysNoop(t *testing.T) {
+	for _, endpoint := range []string{"", "localhost:4318", "some-collector:4318"} {
+		tp, shutdown, err := obs.TracerProvider(context.Background(), endpoint, "tatara-chat")
+		require.NoError(t, err)
+		require.NotNil(t, tp)
+		t.Cleanup(func() { _ = shutdown(context.Background()) })
 
-	_, ok := tp.(noop.TracerProvider)
-	require.True(t, ok, "expected noop tracer provider when endpoint is empty")
-}
-
-func TestTracerProvider_OTLPWhenEndpointSet(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
-
-	// otlptracehttp expects host:port without scheme
-	endpoint := srv.Listener.Addr().String()
-
-	ctx := context.Background()
-	tp, shutdown, err := obs.TracerProvider(ctx, endpoint, "tatara-chat")
-	require.NoError(t, err)
-	require.NotNil(t, tp)
-
-	_, isSdk := tp.(*sdktrace.TracerProvider)
-	require.True(t, isSdk, "expected *sdktrace.TracerProvider when endpoint is set")
-
-	_, isNoop := tp.(noop.TracerProvider)
-	require.False(t, isNoop, "expected real provider when endpoint is set")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	require.NoError(t, shutdown(shutdownCtx))
+		_, ok := tp.(noop.TracerProvider)
+		require.True(t, ok, "expected noop tracer provider (endpoint=%q)", endpoint)
+	}
 }

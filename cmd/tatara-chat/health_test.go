@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +33,7 @@ func TestReadyzFuncTimeout(t *testing.T) {
 	// A pinger that hangs longer than the readyz timeout must be cut off.
 	p := &fakePinger{delay: 10 * time.Second}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	fn := readyzFunc(p, logger)
+	fn := readyzFunc(p, logger, prometheus.NewRegistry())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -51,7 +52,7 @@ func TestReadyzFuncError(t *testing.T) {
 	want := errors.New("db gone")
 	p := &fakePinger{err: want}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	fn := readyzFunc(p, logger)
+	fn := readyzFunc(p, logger, prometheus.NewRegistry())
 
 	err := fn(context.Background())
 	require.ErrorIs(t, err, want)
@@ -60,7 +61,32 @@ func TestReadyzFuncError(t *testing.T) {
 func TestReadyzFuncSuccess(t *testing.T) {
 	p := &fakePinger{}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	fn := readyzFunc(p, logger)
+	fn := readyzFunc(p, logger, prometheus.NewRegistry())
 
 	require.NoError(t, fn(context.Background()))
+}
+
+// TestReadyzFuncFailureCounterIncrements verifies that a failed DB ping increments
+// the readyz_failures_total counter (hard rule 13: metrics for everything that can fail).
+func TestReadyzFuncFailureCounterIncrements(t *testing.T) {
+	p := &fakePinger{err: errors.New("db gone")}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	reg := prometheus.NewRegistry()
+	fn := readyzFunc(p, logger, reg)
+
+	_ = fn(context.Background())
+	_ = fn(context.Background())
+
+	// Gather the counter from the registry by name.
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	var got float64
+	for _, mf := range mfs {
+		if mf.GetName() == "readyz_failures_total" {
+			for _, m := range mf.GetMetric() {
+				got += m.GetCounter().GetValue()
+			}
+		}
+	}
+	assert.Equal(t, float64(2), got, "readyz_failures_total should be 2 after two failures")
 }

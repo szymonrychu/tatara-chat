@@ -8,6 +8,7 @@ import (
 )
 
 type ctxKey struct{}
+type reqIDCtxKey struct{}
 
 // ClaimsFromContext retrieves validated claims from the request context.
 func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
@@ -15,23 +16,46 @@ func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
 	return c, ok
 }
 
+// WithRequestID stores the request ID in the context so auth middleware can
+// include it in rejection logs without importing httpapi (which would cycle).
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, reqIDCtxKey{}, id)
+}
+
+// requestIDFromContext reads the request ID stored by WithRequestID.
+func requestIDFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(reqIDCtxKey{}).(string)
+	return v
+}
+
 const wwwAuthenticate = `Bearer realm="tatara-chat"`
 
 // Middleware returns a chi-compatible middleware that verifies the Bearer token
 // and injects parsed Claims into the request context.
-func Middleware(v *Verifier) func(http.Handler) http.Handler {
+func Middleware(v *Verifier, log *slog.Logger) func(http.Handler) http.Handler {
+	if log == nil {
+		log = slog.Default()
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, reason := bearerToken(r)
 			if raw == "" {
-				slog.WarnContext(r.Context(), "auth: rejected", "reason", reason)
+				log.WarnContext(r.Context(), "auth: rejected",
+					"action", "auth_reject",
+					"request_id", requestIDFromContext(r.Context()),
+					"reason", reason,
+				)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
 				http.Error(w, "missing bearer token", http.StatusUnauthorized)
 				return
 			}
 			claims, err := v.Verify(r.Context(), raw)
 			if err != nil {
-				slog.WarnContext(r.Context(), "auth: rejected", "reason", "invalid_token")
+				log.WarnContext(r.Context(), "auth: rejected",
+					"action", "auth_reject",
+					"request_id", requestIDFromContext(r.Context()),
+					"reason", "invalid_token",
+				)
 				w.Header().Set("WWW-Authenticate", wwwAuthenticate)
 				http.Error(w, "invalid token", http.StatusUnauthorized)
 				return

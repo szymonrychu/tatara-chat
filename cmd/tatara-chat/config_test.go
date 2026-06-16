@@ -27,58 +27,74 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.Equal(t, int64(256), cfg.MaxNameLen)
 }
 
-func TestValidateRejectsBadLimits(t *testing.T) {
-	cfg, _ := loadConfig(nil)
+// validCfg returns a config with all required fields set so individual
+// validation rules can be exercised in isolation.
+func validCfg(t *testing.T) config {
+	t.Helper()
+	cfg, err := loadConfig(nil)
+	require.NoError(t, err)
 	cfg.PGDSN = "postgres://x"
+	cfg.OIDCIssuer = "https://example.com/realms/test"
+	return cfg
+}
+
+func TestValidateRejectsBadLimits(t *testing.T) {
+	cfg := validCfg(t)
 	require.NoError(t, cfg.validate())
 	cfg.LogLimitDefault = cfg.LogLimitMax + 1
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.ListRoomsDefault = cfg.ListRoomsMax + 1
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.MaxMessageBytes = 0
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.MaxNameLen = 0
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.PollWaitInterval = 0
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.MaxPollWait = time.Second
 	cfg.PollWaitInterval = 2 * time.Second
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.MaxPollWait = 0 // long-poll disabled is valid
 	require.NoError(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.RoomRetention = -1
 	require.Error(t, cfg.validate())
 
-	cfg, _ = loadConfig(nil)
-	cfg.PGDSN = "postgres://x"
+	cfg = validCfg(t)
 	cfg.RoomRetention = 0 // purge disabled is valid
 	require.NoError(t, cfg.validate())
 }
 
 func TestValidateRequiresDSN(t *testing.T) {
 	cfg, _ := loadConfig(nil)
+	cfg.OIDCIssuer = "https://example.com/realms/test"
 	require.Error(t, cfg.validate())
 	cfg.PGDSN = "postgres://x"
+	require.NoError(t, cfg.validate())
+}
+
+// TestValidateRequiresOIDCIssuer ensures that an empty OIDC issuer is rejected at
+// startup rather than silently pointing at a wrong IdP (hard rule 14: cluster-agnostic).
+func TestValidateRequiresOIDCIssuer(t *testing.T) {
+	cfg, _ := loadConfig(nil)
+	cfg.PGDSN = "postgres://x"
+	// Default is now "" (no baked homelab URL).
+	require.Empty(t, cfg.OIDCIssuer)
+	require.Error(t, cfg.validate(), "validate must reject empty OIDC issuer")
+
+	cfg.OIDCIssuer = "https://example.com/realms/test"
 	require.NoError(t, cfg.validate())
 }

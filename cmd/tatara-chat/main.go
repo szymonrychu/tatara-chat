@@ -22,6 +22,23 @@ func waitForSignal(ctx context.Context) error {
 	return nil
 }
 
+// runLoop selects on errCh (serve failure) or done (signal/ctx cancel) and in
+// either case ensures a.shutdown is called so the sweeper goroutine and DB pool
+// are always released.
+func runLoop(a *app, errCh <-chan error, done <-chan struct{}) error {
+	var serveErr error
+	select {
+	case serveErr = <-errCh:
+	case <-done:
+		a.log.Info("shutdown signal received")
+	}
+	shutErr := a.shutdown(context.Background())
+	if serveErr != nil {
+		return serveErr
+	}
+	return shutErr
+}
+
 func run(ctx context.Context, args []string) error {
 	cfg, err := loadConfig(args)
 	if err != nil {
@@ -49,14 +66,7 @@ func run(ctx context.Context, args []string) error {
 		close(done)
 	}()
 
-	select {
-	case err := <-errCh:
-		return err
-	case <-done:
-	}
-
-	a.log.Info("shutdown signal received")
-	return a.shutdown(context.Background())
+	return runLoop(a, errCh, done)
 }
 
 func main() {

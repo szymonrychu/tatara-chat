@@ -29,7 +29,8 @@ otlpEndpoint: ""
 
 # PG_DSN is projected from the cnpg cluster's app secret `uri` key.
 # Defaults to "<release>-postgres-app" which the cnpg cluster subchart creates.
-pgPasswordSecret: "tatara-chat-postgres-app"
+# Override only when the secret is named differently (e.g. external CNPG cluster).
+pgPasswordSecret: ""
 
 service:
   type: ClusterIP

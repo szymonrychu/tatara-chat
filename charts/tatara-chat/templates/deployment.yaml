@@ -50,7 +50,7 @@ spec:
             - name: PG_DSN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.pgPasswordSecret }}
+                  name: {{ .Values.pgPasswordSecret | default (printf "%s-postgres-app" (include "tatara-chat.fullname" .)) }}
                   key: uri
           livenessProbe:
             httpGet:

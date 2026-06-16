@@ -241,11 +241,16 @@ func (s *Store) AddParticipant(ctx context.Context, roomID, name, role string) (
 		roomID, name, role).Scan(
 		&p.ID, &p.RoomID, &p.Name, &p.Role, &p.JoinedAt, &p.LeftAt, &p.LastSeenID)
 	if errors.Is(err, sql.ErrNoRows) {
-		// Room missing or archived; distinguish by checking existence.
+		// Room missing or archived; distinguish by checking existence. A real
+		// DB error on the disambiguation query must surface as a wrapped error
+		// (-> 500 + error metric), not be masked as ErrNotFound (-> 404).
 		var exists bool
 		if e2 := s.db.QueryRowContext(ctx,
 			`SELECT EXISTS(SELECT 1 FROM chat_rooms WHERE id = $1)`, roomID,
-		).Scan(&exists); e2 != nil || !exists {
+		).Scan(&exists); e2 != nil {
+			return Participant{}, fmt.Errorf("add participant: disambiguate room: %w", e2)
+		}
+		if !exists {
 			return Participant{}, ErrNotFound
 		}
 		return Participant{}, ErrRoomArchived

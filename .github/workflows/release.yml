@@ -1,0 +1,92 @@
+name: release
+
+# Push-to-main semver release + push-CD propagation (chart-only consumer).
+# Gated on the ci workflow succeeding for the SAME push (which includes the
+# chart-validate and image jobs). Cuts the next semver tag from the merged PR's
+# semver:* label, publishes the chart at bare X.Y.Z and the image at vX.Y.Z,
+# then bumps the tatara-chat release version pin in tatara-helmfile.
+#
+# Seed prerequisite (one-time, per design 10.1): a v0.1.0 tag must exist before
+# the first run (max of existing tags and the static Chart.yaml version). The
+# cd-release tag step reads `git tag --sort=-v:refname | head -1` as the base.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.event == 'push' }}
+    runs-on: tatara-chat
+    env:
+      GITHUB_SHA: ${{ github.event.workflow_run.head_sha }}
+      HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}
+      HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.workflow_run.head_sha }}
+          token: ${{ secrets.TATARA_CD_TOKEN }}
+
+      # Read the merged PR's semver:* label, bump the latest tag, push vX.Y.Z.
+      - id: tag
+        uses: szymonrychu/tatara-helmfile/.github/actions/cd-release@main
+        with:
+          mode: tag
+          token: ${{ secrets.TATARA_CD_TOKEN }}
+
+      # Re-publish the image at the computed :vX.Y.Z (build.sh also keeps the
+      # :<shortSHA> tag via git-describe, which now resolves to the fresh tag).
+      - name: install buildctl
+        run: |
+          curl -sSfL "https://github.com/moby/buildkit/releases/download/v0.18.2/buildkit-v0.18.2.linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local bin/buildctl
+      - name: build and push image at vX.Y.Z
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/ci/build.sh "${{ github.event.repository.name }}"
+
+      # Package + push the chart at bare X.Y.Z, appVersion vX.Y.Z (so the
+      # deployment pulls the matching image tag).
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - name: package and push chart at bare X.Y.Z
+        run: |
+          VERSION="${{ steps.tag.outputs.version }}"   # vX.Y.Z
+          BARE="${VERSION#v}"                            # X.Y.Z
+          NAME="$(basename "$(ls -d charts/*/)")"
+          helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts
+          helm dependency build "charts/$NAME"
+          helm registry login harbor.szymonrichert.pl -u "$HARBOR_USERNAME" -p "$HARBOR_PASSWORD"
+          helm package "charts/$NAME" --version "$BARE" --app-version "$VERSION"
+          helm push "${NAME}-${BARE}.tgz" oci://harbor.szymonrichert.pl/charts
+
+      # Propagate: bump the tatara-chat release version in tatara-helmfile.
+      # Matched by release NAME (never a global value replace) so it cannot
+      # clobber the operator/project chart version pins.
+      - name: bump tatara-helmfile chat pin
+        uses: szymonrychu/tatara-helmfile/.github/actions/cd-release@main
+        with:
+          mode: bump
+          token: ${{ secrets.TATARA_CD_TOKEN }}
+          parent_repo: szymonrychu/tatara-helmfile
+          new_value: ${{ steps.tag.outputs.version }}
+          pr_label: semver:patch
+          pins: |
+            [
+              {
+                "file": "helmfile.yaml.gotmpl",
+                "pattern": "(- name: tatara-chat\\n(?:.*\\n)*?\\s*version: )\\S+",
+                "value_template": "\\1{{chart_version_bare}}"
+              }
+            ]

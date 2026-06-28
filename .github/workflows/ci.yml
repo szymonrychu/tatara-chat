@@ -114,27 +114,9 @@ jobs:
       - name: build and push image
         run: bash .github/ci/build.sh "${{ github.event.repository.name }}"
 
-  chart:
-    if: ${{ github.event_name == 'push' }}
-    runs-on: tatara-chat
-    needs: [image]
-    env:
-      HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}
-      HARBOR_PASSWORD: ${{ secrets.HARBOR_PASSWORD }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: jdx/mise-action@v2
-        with:
-          cache: true
-      - name: package and push chart
-        run: |
-          SHORT_SHA="${GITHUB_SHA:0:7}"
-          VERSION="$(git describe --tags --always --dirty)"
-          NAME="$(basename "$(ls -d charts/*/)")"
-          helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts
-          helm dependency build "charts/$NAME"
-          helm registry login harbor.szymonrichert.pl -u "$HARBOR_USERNAME" -p "$HARBOR_PASSWORD"
-          helm package "charts/$NAME" --version "0.0.0-${SHORT_SHA}" --app-version "${VERSION}"
-          helm push "${NAME}-0.0.0-${SHORT_SHA}.tgz" oci://harbor.szymonrichert.pl/charts
+# NOTE: chart publishing moved to release.yml. The chart now ships at the bare
+# semver X.Y.Z computed by the `cd-release tag` step, which only exists in
+# release.yml (the old 0.0.0-<shortSHA> scheme is dropped). The `image` job above
+# stays here as a release gate (it publishes :<shortSHA> for rollback
+# traceability); release.yml re-publishes the image at :vX.Y.Z, packages the
+# chart at X.Y.Z, and bumps the tatara-helmfile pin.

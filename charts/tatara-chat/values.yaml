@@ -53,6 +53,31 @@ serviceMonitor:
   interval: "30s"
   scrapeTimeout: "10s"
 
+# prometheusRule ships per-service alerts on tatara-chat's OWN emitted series
+# (chat_store_errors_total, panics_total, readyz_failures_total, HTTP error
+# rate / latency) next to the ServiceMonitor that scrapes them. Infra-level
+# liveness (pod down / crashloop) is covered cluster-side by kube-state-metrics,
+# so this rule deliberately omits a scrape-deadman. Cluster-agnostic (hard rule
+# 14): additionalLabels defaults to {} and the cluster's Prometheus ruleSelector
+# labels are set from tatara-helmfile, never baked here.
+prometheusRule:
+  enabled: true
+  severityLabel: "warning"
+  additionalLabels: {}
+  # readyz_failures_total increments on every failed readiness DB ping, including
+  # the single transient blip /readyz tolerates, so a > 0 alert would flap. Fire
+  # ChatReadyzFailing only when more than this many failures land in the window.
+  readyzFailuresThreshold: 3
+  # Fraction (0-1) of 5xx responses over the window that fires ChatHigh5xx.
+  http5xxRatioThreshold: 0.05
+  # Minimum requests in the window before the 5xx ratio is evaluated (stops a
+  # single error in a near-idle window from firing).
+  http5xxMinRequests: 5
+  # p99 request latency (seconds) over the window that fires ChatRequestLatencyHigh.
+  # http_request_duration_seconds uses Prometheus default buckets (ceiling 10s),
+  # so a true p99 can never exceed 10s; keep this well under that.
+  requestP99LatencyThreshold: 1
+
 postgres:
   enabled: true
   cluster:

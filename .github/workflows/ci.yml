@@ -42,7 +42,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
-      - name: build deps, lint and render chart
+        with:
+          # Pin to the .mise.toml helm version so the unittest plugin and the
+          # `--verify=false` install flag (a helm 4 flag) behave deterministically.
+          version: v4.2.1
+      - name: build deps, lint, render and unit-test chart
         run: |
           NAME="$(basename "$(ls -d charts/*/)")"
           # helm dependency build needs the classic (non-OCI) cnpg repo
@@ -58,6 +62,11 @@ jobs:
           helm template release "charts/$NAME" \
             --set ingress.enabled=true --set ingress.host=chat.example.com \
             --set networkPolicy.enabled=true >/dev/null
+          # Unit-test the rendered manifests (PrometheusRule alert names,
+          # severity wiring, NaN-safe/min-request gates) via helm-unittest,
+          # the same `make chart-test` mechanism, pinned to the .mise.toml plugin.
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.8.2 --verify=false
+          helm unittest "charts/$NAME"
 
   build:
     runs-on: tatara-chat

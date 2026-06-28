@@ -1,0 +1,86 @@
+suite: prometheusrule
+templates:
+  - templates/prometheusrule.yaml
+tests:
+  - it: renders a PrometheusRule with the expected alert set
+    asserts:
+      - isKind:
+          of: PrometheusRule
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.groups[0].name
+          value: tatara-chat
+      - lengthEqual:
+          path: spec.groups[0].rules
+          count: 5
+      - equal:
+          path: spec.groups[0].rules[0].alert
+          value: ChatStoreErrors
+      - equal:
+          path: spec.groups[0].rules[1].alert
+          value: ChatHandlerPanics
+      - equal:
+          path: spec.groups[0].rules[2].alert
+          value: ChatReadyzFailing
+      - equal:
+          path: spec.groups[0].rules[3].alert
+          value: ChatHigh5xx
+      - equal:
+          path: spec.groups[0].rules[4].alert
+          value: ChatRequestLatencyHigh
+
+  - it: wires the severity label from values onto every alert
+    set:
+      prometheusRule.severityLabel: critical
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[0].labels.severity
+          value: critical
+      - equal:
+          path: spec.groups[0].rules[4].labels.severity
+          value: critical
+
+  - it: scopes generic series by job so it does not fire on another service's metrics
+    asserts:
+      # panics_total / http_requests_total / http_request_duration_seconds /
+      # readyz_failures_total are emitted by other tatara services too; every
+      # expr must be job-scoped to tatara-chat.
+      - matchRegex:
+          path: spec.groups[0].rules[1].expr
+          pattern: 'panics_total\{job=~".\*tatara-chat.\*"\}'
+      - matchRegex:
+          path: spec.groups[0].rules[2].expr
+          pattern: 'readyz_failures_total\{job=~".\*tatara-chat.\*"\}'
+
+  - it: gates the 5xx ratio on a minimum request count and the latency quantile on live traffic
+    asserts:
+      # ChatHigh5xx denominator gate stops a single error in an idle window from firing.
+      - matchRegex:
+          path: spec.groups[0].rules[3].expr
+          pattern: 'sum\(increase\(http_requests_total\{job=~".\*tatara-chat.\*"\}\[10m\]\)\) >= 5'
+      # ChatRequestLatencyHigh is NaN-safe: the quantile only yields a series while requests flow.
+      - matchRegex:
+          path: spec.groups[0].rules[4].expr
+          pattern: 'sum\(rate\(http_request_duration_seconds_count\{job=~".\*tatara-chat.\*"\}\[10m\]\)\) > 0'
+
+  - it: defaults additionalLabels to empty and does not bake a cluster selector
+    asserts:
+      - notExists:
+          path: metadata.labels.release
+
+  - it: applies additionalLabels supplied from the cluster helmfile
+    set:
+      prometheusRule.additionalLabels:
+        release: kube-prometheus-stack
+    asserts:
+      - equal:
+          path: metadata.labels.release
+          value: kube-prometheus-stack
+
+  - it: renders nothing when disabled
+    set:
+      prometheusRule.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

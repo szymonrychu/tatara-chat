@@ -1,0 +1,78 @@
+{{- if .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "tatara-chat.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tatara-chat.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: tatara-chat
+      rules:
+        # tatara-chat is the inter-agent comms backbone: agents create rooms and
+        # send/poll messages to coordinate the autonomous loop. These alerts cover
+        # the service's OWN emitted series (the ServiceMonitor shipped by this same
+        # chart scrapes /metrics). Infra-level liveness - pod down, crashloop - is
+        # already covered cluster-side by kube-state-metrics, so there is
+        # deliberately NO scrape-deadman (up == 0) here; this rule is the
+        # metric-level layer on top of that.
+        #
+        # Every expression is scoped by job=~".*tatara-chat.*" (the operator
+        # chart's cluster-agnostic idiom): panics_total, http_requests_total,
+        # http_request_duration_seconds and readyz_failures_total are GENERIC
+        # names emitted by other tatara Go services too, so an unscoped query
+        # would fire on another service's panics / 5xx and mislabel them as chat.
+        - alert: ChatStoreErrors
+          expr: increase(chat_store_errors_total{job=~".*tatara-chat.*", operation=~"add_message|poll|create_room"}[15m]) > 0
+          labels:
+            severity: {{ .Values.prometheusRule.severityLabel | quote }}
+          annotations:
+            summary: "tatara-chat store errors on a comms-critical operation"
+            description: "chat_store_errors_total increased for operation {{ "{{" }} $labels.operation {{ "}}" }} over 15m (the metric excludes not-found). add_message / poll / create_room are the send / receive / dispatch path agents use to coordinate; persistent failures here mean the loop's agents are losing the ability to communicate."
+        - alert: ChatHandlerPanics
+          expr: increase(panics_total{job=~".*tatara-chat.*"}[15m]) > 0
+          labels:
+            severity: {{ .Values.prometheusRule.severityLabel | quote }}
+          annotations:
+            summary: "tatara-chat recovered a handler panic"
+            description: "{{ "{{" }} $value {{ "}}" }} panic(s) were recovered by the HTTP Recover middleware in the last 15m: a handler panicked, the request was served a 500, and a code-level bug is live on the comms path."
+        - alert: ChatReadyzFailing
+          expr: increase(readyz_failures_total{job=~".*tatara-chat.*"}[15m]) > {{ .Values.prometheusRule.readyzFailuresThreshold }}
+          labels:
+            severity: {{ .Values.prometheusRule.severityLabel | quote }}
+          annotations:
+            summary: "tatara-chat readiness DB pings are failing"
+            description: "readyz_failures_total increased by more than {{ .Values.prometheusRule.readyzFailuresThreshold }} over 15m: the readiness probe's database ping is failing repeatedly, so tatara-chat cannot reach the message store backing inter-agent comms. A single transient blip is tolerated by /readyz (but still counted here), so this threshold rides out one-off flaps and fires only on sustained DB-reachability loss. Tune via prometheusRule.readyzFailuresThreshold."
+        - alert: ChatHigh5xx
+          expr: |
+            (
+                sum(increase(http_requests_total{job=~".*tatara-chat.*", status=~"5.."}[10m]))
+              /
+                sum(increase(http_requests_total{job=~".*tatara-chat.*"}[10m]))
+            ) > {{ .Values.prometheusRule.http5xxRatioThreshold }}
+            and
+                sum(increase(http_requests_total{job=~".*tatara-chat.*"}[10m])) >= {{ .Values.prometheusRule.http5xxMinRequests }}
+          for: 10m
+          labels:
+            severity: {{ .Values.prometheusRule.severityLabel | quote }}
+          annotations:
+            summary: "tatara-chat HTTP 5xx ratio high"
+            description: "More than {{ .Values.prometheusRule.http5xxRatioThreshold }} of tatara-chat HTTP responses were 5xx over 10m, with at least {{ .Values.prometheusRule.http5xxMinRequests }} requests in the window (the min-request gate stops a single error in a near-idle window from firing). The comms API is erroring for its callers; break down http_requests_total by (route, status) to localize. Probe routes (/readyz etc.) are not recorded in http_requests_total (see tatara-chat issue #45), so readiness 503s do not inflate this ratio."
+        - alert: ChatRequestLatencyHigh
+          expr: |
+            histogram_quantile(0.99,
+              sum(rate(http_request_duration_seconds_bucket{job=~".*tatara-chat.*"}[10m])) by (le)
+            ) > {{ .Values.prometheusRule.requestP99LatencyThreshold }}
+            and
+            sum(rate(http_request_duration_seconds_count{job=~".*tatara-chat.*"}[10m])) > 0
+          for: 15m
+          labels:
+            severity: {{ .Values.prometheusRule.severityLabel | quote }}
+          annotations:
+            summary: "tatara-chat request p99 latency high"
+            description: "tatara-chat request p99 latency is {{ "{{" }} $value {{ "}}" }}s (> {{ .Values.prometheusRule.requestP99LatencyThreshold }}s) over 10m, evaluated only while requests are actually being served (the quantile is gated on sum(rate(http_request_duration_seconds_count[10m])) > 0, so idle windows yield no series instead of a NaN that would false-fire). http_request_duration_seconds uses Prometheus default buckets (ceiling 10s), so a true p99 can never exceed that; keep prometheusRule.requestP99LatencyThreshold well under it. This is HTTP request latency; chat_store_duration_seconds (Postgres op latency) is alerted separately."
+{{- end }}

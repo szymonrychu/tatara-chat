@@ -125,3 +125,68 @@ func TestReadyzFuncChecksCounterIncrements(t *testing.T) {
 	assert.Equal(t, float64(3), checks, "readyz_checks_total should be 3 after three probes")
 	assert.Equal(t, float64(2), failures, "readyz_failures_total should be 2 after two failures")
 }
+
+func counterValue(t *testing.T, reg *prometheus.Registry, name string) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	var got float64
+	for _, mf := range mfs {
+		if mf.GetName() == name {
+			for _, m := range mf.GetMetric() {
+				got += m.GetCounter().GetValue()
+			}
+		}
+	}
+	return got
+}
+
+// TestTolerantReadyzToleratesSingleBlip verifies a single transient ping failure
+// is tolerated (probe stays Ready, no NotReady episode counted) and that a
+// subsequent success resets the streak.
+func TestTolerantReadyzToleratesSingleBlip(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var ret error
+	check := func(context.Context) error { return ret }
+	fn := tolerantReadyz(check, 1, testLogger(), reg)
+
+	ret = errors.New("db blip")
+	require.NoError(t, fn(context.Background()), "first consecutive failure must be tolerated")
+
+	ret = nil
+	require.NoError(t, fn(context.Background()), "recovery must report Ready")
+
+	// A fresh single failure after recovery must again be tolerated (streak reset).
+	ret = errors.New("db blip 2")
+	require.NoError(t, fn(context.Background()), "streak must reset after a success")
+
+	assert.Equal(t, float64(0), counterValue(t, reg, "readyz_not_ready_total"),
+		"no NotReady episode should be counted while within tolerance")
+}
+
+// TestTolerantReadyzFlipsAfterToleranceExceeded verifies that once consecutive
+// failures exceed the tolerance, /readyz reports NotReady, the episode is counted
+// exactly once, and a later success both restores Ready and re-arms the tolerance.
+func TestTolerantReadyzFlipsAfterToleranceExceeded(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var ret error
+	check := func(context.Context) error { return ret }
+	fn := tolerantReadyz(check, 1, testLogger(), reg)
+
+	ret = errors.New("db gone")
+	require.NoError(t, fn(context.Background()), "1st failure tolerated")
+	require.Error(t, fn(context.Background()), "2nd consecutive failure must flip NotReady")
+	require.Error(t, fn(context.Background()), "3rd consecutive failure stays NotReady")
+
+	assert.Equal(t, float64(1), counterValue(t, reg, "readyz_not_ready_total"),
+		"the NotReady flip must be counted once per episode, not per failed probe")
+
+	// Recover, then a single failure must be tolerated again (tolerance re-armed).
+	ret = nil
+	require.NoError(t, fn(context.Background()), "recovery must report Ready")
+	ret = errors.New("db gone again")
+	require.NoError(t, fn(context.Background()), "first failure of a new episode must be tolerated")
+
+	assert.Equal(t, float64(1), counterValue(t, reg, "readyz_not_ready_total"),
+		"a new tolerated blip must not increment the episode counter")
+}

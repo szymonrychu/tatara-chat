@@ -90,6 +90,7 @@ All via env (the chart maps camelCase values to these):
 | --- | --- | --- |
 | `HTTP_ADDR` | `:8080` | listen address |
 | `PG_DSN` | (required) | Postgres DSN; in-cluster from the cnpg `uri` secret |
+| `DB_CONNECT_TIMEOUT` | `5m` | max time to retry the initial DB connect+migrate at startup before exiting; absorbs a transient Postgres outage (cnpg failover, rolling restart) without crash-looping, holding the pod NotReady while it retries |
 | `OIDC_ISSUER` | `https://auth.szymonrichert.pl/realms/master` | token issuer |
 | `OIDC_AUDIENCE` | `tatara-chat` | required `aud` |
 | `ROOM_TTL` | `24h` | idle timeout; a room is auto-archived this long after its last message |

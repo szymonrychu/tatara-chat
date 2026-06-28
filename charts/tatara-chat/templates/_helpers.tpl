@@ -67,6 +67,7 @@ Strict: values.yaml carries only scalars; this macro is the single mapping point
 */}}
 {{- define "tatara-chat.envConfig" -}}
 HTTP_ADDR: {{ .Values.httpAddr | quote }}
+DB_CONNECT_TIMEOUT: {{ .Values.dbConnectTimeout | quote }}
 OIDC_ISSUER: {{ .Values.oidcIssuer | quote }}
 OIDC_AUDIENCE: {{ .Values.oidcAudience | quote }}
 ROOM_TTL: {{ .Values.roomTtl | quote }}

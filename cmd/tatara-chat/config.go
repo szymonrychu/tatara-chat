@@ -11,6 +11,7 @@ import (
 type config struct {
 	HTTPAddr         string
 	PGDSN            string
+	DBConnectTimeout time.Duration
 	OIDCIssuer       string
 	OIDCAudience     string
 	RoomTTL          time.Duration
@@ -78,6 +79,10 @@ func loadConfig(args []string) (config, error) {
 	if err != nil {
 		return config{}, err
 	}
+	dbConnectTimeout, err := envDurOr("DB_CONNECT_TIMEOUT", 5*time.Minute)
+	if err != nil {
+		return config{}, err
+	}
 	maxPollWait, err := envDurOr("MAX_POLL_WAIT", 30*time.Second)
 	if err != nil {
 		return config{}, err
@@ -117,6 +122,7 @@ func loadConfig(args []string) (config, error) {
 	cfg := config{
 		HTTPAddr:         envOr("HTTP_ADDR", ":8080"),
 		PGDSN:            envOr("PG_DSN", ""),
+		DBConnectTimeout: dbConnectTimeout,
 		OIDCIssuer:       envOr("OIDC_ISSUER", ""),
 		OIDCAudience:     envOr("OIDC_AUDIENCE", "tatara-chat"),
 		RoomTTL:          ttl,
@@ -139,6 +145,7 @@ func loadConfig(args []string) (config, error) {
 	fs := flag.NewFlagSet("tatara-chat", flag.ContinueOnError)
 	fs.StringVar(&cfg.HTTPAddr, "http-addr", cfg.HTTPAddr, "HTTP listen address")
 	fs.StringVar(&cfg.PGDSN, "pg-dsn", cfg.PGDSN, "Postgres DSN")
+	fs.DurationVar(&cfg.DBConnectTimeout, "db-connect-timeout", cfg.DBConnectTimeout, "Max time to retry the initial DB connect+migrate at startup before exiting")
 	fs.StringVar(&cfg.OIDCIssuer, "oidc-issuer", cfg.OIDCIssuer, "OIDC issuer URL")
 	fs.StringVar(&cfg.OIDCAudience, "oidc-audience", cfg.OIDCAudience, "OIDC audience")
 	fs.DurationVar(&cfg.RoomTTL, "room-ttl", cfg.RoomTTL, "Room idle timeout before auto-archive")
@@ -165,6 +172,9 @@ func loadConfig(args []string) (config, error) {
 func (c config) validate() error {
 	if c.PGDSN == "" {
 		return fmt.Errorf("pg-dsn is required")
+	}
+	if c.DBConnectTimeout <= 0 {
+		return fmt.Errorf("db-connect-timeout must be > 0")
 	}
 	if c.OIDCIssuer == "" {
 		return fmt.Errorf("oidc-issuer is required")

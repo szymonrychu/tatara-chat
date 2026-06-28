@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -355,4 +356,41 @@ func TestMetricsUseTemplatedRoute(t *testing.T) {
 
 	require.Contains(t, metrics, `route="/rooms/{id}/messages"`)
 	require.NotContains(t, metrics, uuid)
+}
+
+// TestProbeRoutesExcludedFromRequestMetrics verifies the probe/scrape endpoints
+// (/healthz, /readyz, /metrics) are not recorded in http_requests_total, so a
+// /readyz 503 during a DB blip cannot trip the HTTP 5xx-ratio alert, while real
+// API routes are still counted.
+func TestProbeRoutesExcludedFromRequestMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	r := httpapi.NewRouter(httpapi.Config{
+		Registry: reg,
+		// ReadyCheck fails so /readyz returns 503 - the exact response that must
+		// stay out of http_requests_total.
+		ReadyCheck: func(context.Context) error { return errors.New("db down") },
+		Chat: func(rt chi.Router) {
+			rt.Get("/rooms", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		},
+	})
+
+	for _, p := range []string{"/healthz", "/readyz", "/rooms"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+	}
+	// confirm /readyz actually 503'd
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+
+	mw := httptest.NewRecorder()
+	r.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body, err := io.ReadAll(mw.Body)
+	require.NoError(t, err)
+	metrics := string(body)
+
+	require.Contains(t, metrics, `route="/rooms"`, "real API routes must still be counted")
+	require.NotContains(t, metrics, `route="/readyz"`, "/readyz must not appear in http_requests_total")
+	require.NotContains(t, metrics, `route="/healthz"`, "/healthz must not appear in http_requests_total")
+	require.NotContains(t, metrics, `route="/metrics"`, "/metrics must not appear in http_requests_total")
 }

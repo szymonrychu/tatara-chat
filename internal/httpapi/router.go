@@ -26,8 +26,11 @@ type Config struct {
 }
 
 // NewRouter builds the chi router. Middleware order: request-id -> recover ->
-// access-log -> http-metrics -> (auth on API routes). /healthz, /readyz, and
-// /metrics are excluded from auth.
+// access-log, then http-metrics + auth are applied only to the API route group.
+// /healthz, /readyz, and /metrics are excluded from both auth and http-metrics:
+// their responses (notably a /readyz 503 during a DB blip) must never land in
+// http_requests_total, or probe failures trip the HTTP 5xx-ratio alert even
+// when there is zero real API traffic.
 func NewRouter(cfg Config) *chi.Mux {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -44,8 +47,10 @@ func NewRouter(cfg Config) *chi.Mux {
 	r.Use(RequestID)
 	r.Use(NewRecover(cfg.Logger, metrics.panicsTotal))
 	r.Use(AccessLog(cfg.Logger))
-	r.Use(metrics.Middleware)
 
+	// Probe and scrape endpoints. Intentionally NOT wrapped by metrics.Middleware
+	// so they are absent from http_requests_total; they still get a request id,
+	// panic recovery, and an access-log line from the middleware above.
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {
 		if cfg.Draining.Load() {
@@ -62,7 +67,9 @@ func NewRouter(cfg Config) *chi.Mux {
 	})
 	r.Handle("/metrics", promhttp.HandlerFor(cfg.Registry, promhttp.HandlerOpts{}))
 
+	// API routes: request metrics + auth.
 	r.Group(func(r chi.Router) {
+		r.Use(metrics.Middleware)
 		if cfg.Verify != nil {
 			r.Use(cfg.Verify)
 		}

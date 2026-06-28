@@ -172,7 +172,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		Verify:     auth.Middleware(verifier, logger, reg),
 		Logger:     logger,
 		Registry:   reg,
-		ReadyCheck: gatedReadyz(dbReady, readyzFunc(db, logger, reg)),
+		ReadyCheck: gatedReadyz(dbReady, tolerantReadyz(readyzFunc(db, logger, reg), readyzTolerance, logger, reg)),
 		Draining:   draining,
 	})
 

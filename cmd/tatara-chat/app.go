@@ -36,6 +36,11 @@ type app struct {
 	server       *http.Server
 	stopOTL      func(context.Context) error
 	draining     *atomic.Bool
+	// bringUp retries the initial DB connect + migrate with backoff, flipping
+	// /readyz to Ready on success. run() invokes it in the background so the
+	// server (and /healthz) is up immediately; a transient Postgres outage holds
+	// the pod NotReady instead of crash-looping.
+	bringUp func(context.Context) error
 }
 
 func (a *app) shutdown(ctx context.Context) error {
@@ -124,9 +129,16 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := chat.Migrate(ctx, db); err != nil {
-		return nil, err
-	}
+
+	// Initial connect + migrate is deferred to a.bringUp (run() starts it in the
+	// background) so a transient Postgres outage at startup holds the pod NotReady
+	// instead of crash-looping. dbReady gates /readyz until that succeeds.
+	dbReady := &atomic.Bool{}
+	dbStartupFailures := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "db_startup_connect_failures_total",
+		Help: "Count of failed DB connect+migrate attempts during startup bring-up (hard rule 13).",
+	})
+	reg.MustRegister(dbStartupFailures)
 
 	metrics := chat.NewMetrics(reg)
 	store := chat.NewStore(db, chat.Limits{
@@ -160,7 +172,7 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		Verify:     auth.Middleware(verifier, logger, reg),
 		Logger:     logger,
 		Registry:   reg,
-		ReadyCheck: readyzFunc(db, logger, reg),
+		ReadyCheck: gatedReadyz(dbReady, readyzFunc(db, logger, reg)),
 		Draining:   draining,
 	})
 
@@ -172,5 +184,17 @@ func newApp(ctx context.Context, cfg config) (*app, error) {
 		BaseContext:       func(_ net.Listener) context.Context { return srvCtx },
 	}
 
-	return &app{log: logger, reg: reg, db: db, sweeper: sweeper, cancel: cancel, serverCancel: srvCancel, server: srv, stopOTL: stop, draining: draining}, nil
+	bringUp := func(c context.Context) error {
+		return dbStartup{
+			budget:   cfg.DBConnectTimeout,
+			initial:  startupInitialBackoff,
+			max:      startupMaxBackoff,
+			connect:  func(cc context.Context) error { return connectAndMigrate(cc, db) },
+			log:      logger,
+			ready:    dbReady,
+			failures: dbStartupFailures,
+		}.run(c)
+	}
+
+	return &app{log: logger, reg: reg, db: db, sweeper: sweeper, cancel: cancel, serverCancel: srvCancel, server: srv, stopOTL: stop, draining: draining, bringUp: bringUp}, nil
 }

@@ -57,12 +57,30 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	errCh := make(chan error, 1)
+
+	// startupCtx is cancelled on a shutdown signal so the background DB bring-up
+	// stops retrying promptly instead of running for its full budget.
+	startupCtx, cancelStartup := context.WithCancel(ctx)
+	defer cancelStartup()
+
+	// Buffered for both writers (serve + bring-up) so neither leaks if runLoop
+	// returns via the other path.
+	errCh := make(chan error, 2)
 	go func() { errCh <- serve(a.server, ln) }()
+	// Bring the DB online in the background: the server (and /healthz) is already
+	// up, so the kubelet does not restart the pod while Postgres is briefly
+	// unreachable; /readyz stays NotReady until connect+migrate succeed. Only a
+	// budget-exhausted failure (not a shutdown-cancelled one) is fatal.
+	go func() {
+		if err := a.bringUp(startupCtx); err != nil && startupCtx.Err() == nil {
+			errCh <- err
+		}
+	}()
 
 	done := make(chan struct{})
 	go func() {
 		_ = waitForSignal(ctx)
+		cancelStartup()
 		close(done)
 	}()
 

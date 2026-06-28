@@ -9,6 +9,10 @@ imagePullSecrets: []
 replicaCount: 1
 
 httpAddr: ":8080"
+# Max time to retry the initial DB connect+migrate at startup before the pod
+# exits. Absorbs a transient Postgres outage (cnpg failover, rolling restart)
+# without crash-looping; the pod stays NotReady while it retries.
+dbConnectTimeout: "5m"
 oidcIssuer: ""
 oidcAudience: "tatara-chat"
 roomTtl: "24h"

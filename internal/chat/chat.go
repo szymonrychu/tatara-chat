@@ -53,6 +53,22 @@ type Message struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// Handoff is a compact continuation summary for one work item, keyed by the
+// wrapper's stable-per-issue CONVERSATION_OBJECT_KEY. There is one current
+// handoff per key (UNIQUE + upsert, latest wins) and no status column -
+// "open" is existence; refine deletes handoffs that are stale or done.
+type Handoff struct {
+	ID         string    `json:"id"`
+	HandoffKey string    `json:"handoff_key"`
+	Project    string    `json:"project"`
+	Repo       string    `json:"repo,omitempty"`
+	Kind       string    `json:"kind,omitempty"`
+	CreatedBy  string    `json:"created_by"`
+	Body       string    `json:"body"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 // filterVisible returns the messages visible to the participant id: global
 // messages plus direct messages sent to or by the participant.
 func filterVisible(msgs []Message, pid string) []Message {

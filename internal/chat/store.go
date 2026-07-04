@@ -595,3 +595,108 @@ func (s *Store) Log(ctx context.Context, roomID string, after, limit int64) (_ [
 	}
 	return out, next, nil
 }
+
+// UpsertHandoff inserts a new handoff or, when handoff_key already exists,
+// overwrites it in place (latest wins) - project/repo/kind/body/created_by are
+// replaced and updated_at is bumped to NOW(), while id and created_at are kept
+// from the original row.
+func (s *Store) UpsertHandoff(ctx context.Context, key, project, repo, kind, createdBy, body string) (_ Handoff, err error) {
+	defer s.observe("upsert_handoff", time.Now(), &err)
+	var repoArg, kindArg sql.NullString
+	if repo != "" {
+		repoArg = sql.NullString{String: repo, Valid: true}
+	}
+	if kind != "" {
+		kindArg = sql.NullString{String: kind, Valid: true}
+	}
+	var h Handoff
+	var repoOut, kindOut sql.NullString
+	err = s.db.QueryRowContext(ctx, `
+		INSERT INTO chat_handoffs (handoff_key, project, repo, kind, created_by, body)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (handoff_key) DO UPDATE SET
+			project = EXCLUDED.project,
+			repo = EXCLUDED.repo,
+			kind = EXCLUDED.kind,
+			created_by = EXCLUDED.created_by,
+			body = EXCLUDED.body,
+			updated_at = NOW()
+		RETURNING id, handoff_key, project, repo, kind, created_by, body, created_at, updated_at`,
+		key, project, repoArg, kindArg, createdBy, body).Scan(
+		&h.ID, &h.HandoffKey, &h.Project, &repoOut, &kindOut, &h.CreatedBy, &h.Body, &h.CreatedAt, &h.UpdatedAt)
+	if err != nil {
+		return Handoff{}, fmt.Errorf("upsert handoff: %w", err)
+	}
+	h.Repo = repoOut.String
+	h.Kind = kindOut.String
+	return h, nil
+}
+
+// GetHandoff fetches a handoff by its handoff_key. Returns ErrNotFound when
+// missing.
+func (s *Store) GetHandoff(ctx context.Context, key string) (_ Handoff, err error) {
+	defer s.observe("get_handoff", time.Now(), &err)
+	var h Handoff
+	var repoOut, kindOut sql.NullString
+	err = s.db.QueryRowContext(ctx, `
+		SELECT id, handoff_key, project, repo, kind, created_by, body, created_at, updated_at
+		FROM chat_handoffs WHERE handoff_key = $1`,
+		key).Scan(&h.ID, &h.HandoffKey, &h.Project, &repoOut, &kindOut, &h.CreatedBy, &h.Body, &h.CreatedAt, &h.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Handoff{}, ErrNotFound
+	}
+	if err != nil {
+		return Handoff{}, fmt.Errorf("get handoff: %w", err)
+	}
+	h.Repo = repoOut.String
+	h.Kind = kindOut.String
+	return h, nil
+}
+
+// ListHandoffs returns every handoff for project, newest updated_at first.
+// repo, when non-empty, filters to that repo only.
+func (s *Store) ListHandoffs(ctx context.Context, project, repo string) (_ []Handoff, err error) {
+	defer s.observe("list_handoffs", time.Now(), &err)
+	const sel = `SELECT id, handoff_key, project, repo, kind, created_by, body, created_at, updated_at
+		FROM chat_handoffs`
+	const order = ` ORDER BY updated_at DESC`
+	var q string
+	var args []any
+	if repo == "" {
+		q = sel + ` WHERE project = $1` + order
+		args = []any{project}
+	} else {
+		q = sel + ` WHERE project = $1 AND repo = $2` + order
+		args = []any{project, repo}
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list handoffs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Handoff
+	for rows.Next() {
+		var h Handoff
+		var repoOut, kindOut sql.NullString
+		if err := rows.Scan(&h.ID, &h.HandoffKey, &h.Project, &repoOut, &kindOut, &h.CreatedBy, &h.Body, &h.CreatedAt, &h.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan handoff: %w", err)
+		}
+		h.Repo = repoOut.String
+		h.Kind = kindOut.String
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list handoffs rows: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteHandoff removes a handoff by its handoff_key. Idempotent: deleting an
+// already-absent key is not an error.
+func (s *Store) DeleteHandoff(ctx context.Context, key string) (err error) {
+	defer s.observe("delete_handoff", time.Now(), &err)
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_handoffs WHERE handoff_key = $1`, key); err != nil {
+		return fmt.Errorf("delete handoff: %w", err)
+	}
+	return nil
+}

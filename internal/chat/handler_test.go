@@ -34,10 +34,11 @@ type fakeStore struct {
 	// hasMoreOnce, when true, makes the first Poll return hasMore=true with
 	// zero visible messages (simulates an all-DM page that advanced the cursor).
 	hasMoreOnce bool
+	handoffs    map[string]chat.Handoff
 }
 
 func newFake() *fakeStore {
-	return &fakeStore{rooms: map[string]chat.Room{}, parts: map[string]chat.Participant{}}
+	return &fakeStore{rooms: map[string]chat.Room{}, parts: map[string]chat.Participant{}, handoffs: map[string]chat.Handoff{}}
 }
 
 func (f *fakeStore) CreateRoom(_ context.Context, name, by string) (chat.Room, error) {

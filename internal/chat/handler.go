@@ -30,6 +30,10 @@ type chatStore interface {
 	AddMessage(ctx context.Context, roomID, authorID string, target *string, kind, body string) (Message, error)
 	Poll(ctx context.Context, roomID, participantID string) ([]Message, string, bool, error)
 	Log(ctx context.Context, roomID string, after, limit int64) ([]Message, int64, error)
+	UpsertHandoff(ctx context.Context, key, project, repo, kind, createdBy, body string) (Handoff, error)
+	GetHandoff(ctx context.Context, key string) (Handoff, error)
+	ListHandoffs(ctx context.Context, project, repo string) ([]Handoff, error)
+	DeleteHandoff(ctx context.Context, key string) error
 }
 
 var (
@@ -145,6 +149,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/rooms/{id}/messages", h.sendMessage)
 	r.Get("/rooms/{id}/messages", h.pollMessages)
 	r.Get("/rooms/{id}/log", h.log)
+	r.Post("/handoffs", h.upsertHandoff)
+	r.Get("/handoffs", h.listHandoffs)
+	r.Get("/handoffs/{handoff_key}", h.getHandoff)
+	r.Delete("/handoffs/{handoff_key}", h.deleteHandoff)
 }
 
 // validRoomID returns the room id from the URL, or "" (and writes 404) if it
@@ -576,6 +584,108 @@ func (h *Handler) log(w http.ResponseWriter, r *http.Request) {
 		msgs = []Message{}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"messages": msgs, "count": len(msgs), "next": next})
+}
+
+type upsertHandoffReq struct {
+	HandoffKey string `json:"handoff_key"`
+	Project    string `json:"project"`
+	Repo       string `json:"repo"`
+	Kind       string `json:"kind"`
+	Body       string `json:"body"`
+}
+
+// upsertHandoff creates or overwrites the handoff for handoff_key (latest
+// wins). created_by is derived from the verified OIDC identity, matching
+// createRoom, so a request body cannot spoof authorship.
+func (h *Handler) upsertHandoff(w http.ResponseWriter, r *http.Request) {
+	limitBody(w, r, h.limits.MaxMessageBytes+bodyMargin)
+	var req upsertHandoffReq
+	if !decodeBody(w, r, &req, "send JSON with handoff_key, project, and body") {
+		return
+	}
+	if req.HandoffKey == "" {
+		WriteError(w, http.StatusBadRequest, "handoff_key is required", "handoff_key", "use the wrapper's CONVERSATION_OBJECT_KEY")
+		return
+	}
+	if int64(len(req.HandoffKey)) > h.limits.MaxNameLen {
+		WriteError(w, http.StatusBadRequest, "handoff_key is too long", "handoff_key",
+			fmt.Sprintf("handoff_key exceeds %d bytes", h.limits.MaxNameLen))
+		return
+	}
+	if req.Project == "" {
+		WriteError(w, http.StatusBadRequest, "project is required", "project", "name the project this handoff belongs to")
+		return
+	}
+	if req.Body == "" {
+		WriteError(w, http.StatusBadRequest, "body is required", "body", "provide a compact continuation summary")
+		return
+	}
+	if int64(len(req.Body)) > h.limits.MaxMessageBytes {
+		WriteError(w, http.StatusBadRequest, "body is too long", "body",
+			fmt.Sprintf("body exceeds %d bytes", h.limits.MaxMessageBytes))
+		return
+	}
+	createdBy := ""
+	if claims, ok := auth.ClaimsFromContext(r.Context()); ok {
+		createdBy = claims.PreferredUsername
+		if createdBy == "" {
+			createdBy = claims.Subject
+		}
+	}
+	if createdBy == "" {
+		createdBy = "orchestrator"
+	}
+	hf, err := h.store.UpsertHandoff(r.Context(), req.HandoffKey, req.Project, req.Repo, req.Kind, createdBy, req.Body)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "failed to upsert handoff", "", "")
+		return
+	}
+	h.metrics.Handoffs.WithLabelValues("upserted").Inc()
+	h.logAction(r.Context(), "handoff_upserted", "resource_id", hf.HandoffKey, "project", hf.Project, "created_by", hf.CreatedBy)
+	WriteJSON(w, http.StatusCreated, hf)
+}
+
+func (h *Handler) getHandoff(w http.ResponseWriter, r *http.Request) {
+	key := chi.URLParam(r, "handoff_key")
+	hf, err := h.store.GetHandoff(r.Context(), key)
+	if errors.Is(err, ErrNotFound) {
+		WriteError(w, http.StatusNotFound, "handoff not found", "handoff_key", "check the handoff key")
+		return
+	}
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "failed to fetch handoff", "", "")
+		return
+	}
+	WriteJSON(w, http.StatusOK, hf)
+}
+
+func (h *Handler) listHandoffs(w http.ResponseWriter, r *http.Request) {
+	project := r.URL.Query().Get("project")
+	if project == "" {
+		WriteError(w, http.StatusBadRequest, "project is required", "project", "pass ?project=<name>")
+		return
+	}
+	repo := r.URL.Query().Get("repo")
+	hs, err := h.store.ListHandoffs(r.Context(), project, repo)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "failed to list handoffs", "", "")
+		return
+	}
+	if hs == nil {
+		hs = []Handoff{}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"handoffs": hs, "count": len(hs)})
+}
+
+func (h *Handler) deleteHandoff(w http.ResponseWriter, r *http.Request) {
+	key := chi.URLParam(r, "handoff_key")
+	if err := h.store.DeleteHandoff(r.Context(), key); err != nil {
+		WriteError(w, http.StatusInternalServerError, "failed to delete handoff", "", "")
+		return
+	}
+	h.metrics.Handoffs.WithLabelValues("deleted").Inc()
+	h.logAction(r.Context(), "handoff_deleted", "resource_id", key)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // queryInt parses a non-negative integer query parameter. A missing or empty

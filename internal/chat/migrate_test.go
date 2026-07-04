@@ -26,7 +26,7 @@ func openPG(t *testing.T) *sql.DB {
 	require.NoError(t, err)
 	require.NoError(t, db.PingContext(context.Background()))
 	require.NoError(t, chat.Migrate(context.Background(), db))
-	_, err = db.Exec(`TRUNCATE chat_messages, chat_participants, chat_rooms RESTART IDENTITY CASCADE`)
+	_, err = db.Exec(`TRUNCATE chat_messages, chat_participants, chat_rooms, chat_handoffs RESTART IDENTITY CASCADE`)
 	require.NoError(t, err)
 	return db
 }

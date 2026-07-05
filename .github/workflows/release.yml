@@ -44,8 +44,10 @@ jobs:
           mode: tag
           token: ${{ secrets.TATARA_CD_TOKEN }}
 
-      # Re-publish the image at the computed :vX.Y.Z (build.sh also keeps the
-      # :<shortSHA> tag via git-describe, which now resolves to the fresh tag).
+      # Re-publish the image at the computed :vX.Y.Z ONLY. ci.yml's image job
+      # already pushed :<shortSHA> for this same commit; Harbor's containers
+      # project has tag immutability, so re-pushing it here 412s the release
+      # (build.sh's PUSH_SHORT_SHA_TAG=false toggle skips it).
       - name: install buildctl
         run: |
           curl -sSfL "https://github.com/moby/buildkit/releases/download/v0.18.2/buildkit-v0.18.2.linux-amd64.tar.gz" \
@@ -53,6 +55,7 @@ jobs:
       - name: build and push image at vX.Y.Z
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUSH_SHORT_SHA_TAG: "false"
         run: bash .github/ci/build.sh "${{ github.event.repository.name }}"
 
       # Package + push the chart at bare X.Y.Z, appVersion vX.Y.Z (so the

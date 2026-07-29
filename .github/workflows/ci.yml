@@ -7,36 +7,22 @@ on:
     branches: [main]
 
 jobs:
-  secscan:
-    runs-on: tatara-chat
-    steps:
-      - uses: actions/checkout@v4
-      - name: gitleaks
-        run: |
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
-            | tar -xzf - gitleaks
-          ./gitleaks detect --source . --no-git --redact --verbose
+  ci:
+    uses: szymonrychu/tatara-operator/.github/workflows/ci-shared.yml@v1.36.1
+    with:
+      runner-label: tatara-chat
+      smoke-binary: ./bin/tatara-chat
+      build-needs-cgo: true
+      # chat's image publish (build.sh's PUSH_SHORT_SHA_TAG toggle, reused by
+      # release.yml to avoid a duplicate immutable Harbor tag push) is more
+      # than the shared image-build-arg model covers, so it stays local below.
+      enable-image: false
+    secrets: inherit
 
-  lint:
-    runs-on: tatara-chat
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-        with:
-          cache: true
-      - run: pre-commit run --all-files
-
-  test:
-    runs-on: tatara-chat
-    steps:
-      - uses: actions/checkout@v4
-      - name: build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential
-      - uses: jdx/mise-action@v2
-        with:
-          cache: true
-      - run: mise run test
-
+  # Kept local and unchanged: azure/setup-helm@v4 pinned to the exact
+  # .mise.toml helm version plus the helm-unittest render/unit-test coverage
+  # (PrometheusRule alert names, severity wiring) that ci-shared's generic
+  # chart-validate job does not run.
   chart-validate:
     runs-on: tatara-chat
     steps:
@@ -68,37 +54,10 @@ jobs:
           helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.8.2 --verify=false
           helm unittest "charts/$NAME"
 
-  build:
-    runs-on: tatara-chat
-    needs: [secscan, lint, test]
-    steps:
-      - uses: actions/checkout@v4
-      - name: build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential
-      - uses: jdx/mise-action@v2
-        with:
-          cache: true
-      - run: mise run build
-
-  smoke:
-    runs-on: tatara-chat
-    needs: [build]
-    steps:
-      - uses: actions/checkout@v4
-      - name: build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential
-      - uses: jdx/mise-action@v2
-        with:
-          cache: true
-      - name: build binary
-        run: mise run build
-      - name: smoke
-        run: ./bin/tatara-chat --help || true
-
   image:
     if: ${{ github.event_name == 'push' }}
     runs-on: tatara-chat
-    needs: [secscan, lint, test, build, smoke, chart-validate]
+    needs: [ci, chart-validate]
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}

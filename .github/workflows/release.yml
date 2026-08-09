@@ -56,6 +56,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUSH_SHORT_SHA_TAG: "false"
+          # Pass the cut-tag step's output explicitly; build.sh must not
+          # derive it from git describe, since a re-run of a release that
+          # failed after cutting its tag leaves two semver tags on one
+          # commit and describe would pick the lower one.
+          VERSION: ${{ steps.tag.outputs.version }}
         run: bash .github/ci/build.sh "${{ github.event.repository.name }}"
 
       # Package + push the chart at bare X.Y.Z, appVersion vX.Y.Z (so the

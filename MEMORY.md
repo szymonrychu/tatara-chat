@@ -150,3 +150,4 @@ Format: `YYYY-MM-DD - decision/finding`
   request_id via httpapi.RequestIDFromContext. Reads (poll/log) stay metric-only
   by design; access-log middleware `user` enrichment left out of scope.
 - 2026-07-05: push-CD live - agents must not self-merge; release.yml + cd-release cut tags and propagate pins; deploys land via tatara-helmfile deploy-train.
+2026-08-09: Dockerfile `ARG GO_VERSION` bumped 1.25 -> 1.26.3 to match `go.mod`'s `go 1.26.3`. Ahead of tatara-operator#556/PR#560's Dockerfile-compile merge gate landing via a `ci-shared` pin bump - fixes the drift before the gate can red unrelated open PRs. Verified `docker build .` succeeds against `golang:1.26.3-alpine`. semver:patch.
